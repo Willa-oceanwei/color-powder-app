@@ -334,7 +334,18 @@ def test_short_exact_recipe_search_prefers_full_id_and_keeps_draft_inputs(produc
     assert list_production_orders(production_config) == before
 
 
-def test_package_edits_keep_the_draft_layout_and_inputs(production_config):
+def test_package_edits_keep_the_draft_layout_and_inputs(production_config, monkeypatch):
+    from utils import production_order_repository
+
+    read_orders = production_order_repository.list_production_orders
+    snapshot_reads = []
+
+    def track_snapshot_reads(config, **options):
+        if options.get("include_recipe_snapshot"):
+            snapshot_reads.append(True)
+        return read_orders(config, **options)
+
+    monkeypatch.setattr(production_order_repository, "list_production_orders", track_snapshot_reads)
     app = workspace_app(production_config).run(timeout=30)
     app.text_input(key="search_text_tab1").set_value("R002").run()
     if any(button.key == "recipe_code_review_keep" for button in app.button):
@@ -351,13 +362,97 @@ def test_package_edits_keep_the_draft_layout_and_inputs(production_config):
     assert list_production_orders(production_config) == before
     assert details_heading_index() == heading_index
     app.text_input(key="form_weight1_tab1").set_value("20")
-    next(button for button in app.button if button.label == "💾 僅儲存生產單").click().run()
+    remark = app.text_area(key="form_remark_tab1").set_value("Typed immediately before save")
+    submit = next(button for button in app.button if button.label == "💾 僅儲存生產單")
+    assert remark.proto.form_id == app.text_input(key="form_weight1_tab1").proto.form_id == submit.proto.form_id
+    assert submit.proto.form_id
+    reads_before_save = len(snapshot_reads)
+    submit.click().run()
 
     assert not app.exception
+    assert len(snapshot_reads) == reads_before_save
     assert app.text_input(key="form_weight1_tab1").value == "20"
     assert app.text_input(key="form_count1_tab1").value == "8"
     saved = next(row for row in list_production_orders(production_config) if row["配方編號"] == "R002")
     assert (saved["包裝重量1"], saved["包裝份數1"]) == ("20", "8")
+    assert saved["備註"] == "Typed immediately before save"
+    order_no = saved["生產單號"]
+    app.run()
+    assert not app.exception
+    assert app.session_state["new_order"]["包裝重量1"] == "20"
+    assert app.session_state["new_order"]["備註"] == saved["備註"]
+    assert any(f"生產單 {order_no} 已儲存" in item.value for item in app.success)
+    app.radio(key="production_order_view").set_value("history").run()
+    assert not app.exception
+    assert len(snapshot_reads) == reads_before_save + 1
+    assert order_no in app.dataframe[0].value["生產單號"].tolist()
+
+
+def test_add_again_keeps_the_open_draft_when_another_order_takes_the_next_number(production_config):
+    app = workspace_app(production_config).run(timeout=30)
+    app.text_input(key="search_text_tab1").set_value("R002").run()
+    if any(button.key == "recipe_code_review_keep" for button in app.button):
+        app.button(key="recipe_code_review_keep").click().run()
+    assert not app.exception
+    draft_no = app.session_state["new_order"]["生產單號"]
+    app.text_input(key="form_weight1_tab1").set_value("25")
+    app.text_input(key="form_count1_tab1").set_value("8")
+    next(button for button in app.button if button.label == "暫存包裝").click().run()
+    revision = app.session_state["production_package_form_revision"]
+    create_production_order(production_config, {
+        "生產單號": draft_no, "配方編號": "R001", "包裝重量1": "1", "包裝份數1": "1",
+    })
+    app.button(key="search_add_btn_tab1").click().run()
+    assert not app.exception
+    assert app.session_state["production_package_form_revision"] == revision
+    assert app.text_input(key="form_weight1_tab1").value == "25"
+    assert app.text_input(key="form_count1_tab1").value == "8"
+    next(button for button in app.button if button.label == "💾 僅儲存生產單").click().run()
+    assert not app.exception
+    assert app.session_state["new_order_saved"]
+    assert app.session_state["new_order"]["生產單號"] != draft_no
+    before = list_production_orders(production_config)
+    next(button for button in app.button if button.label == "💾 僅儲存生產單").click().run()
+    assert not app.exception
+    assert list_production_orders(production_config) == before
+    app.button(key="search_add_btn_tab1").click().run()
+    assert not app.exception
+    assert not app.session_state["new_order_saved"]
+    assert app.text_input(key="form_weight1_tab1").value == ""
+
+
+def test_save_failure_keeps_fields_and_allows_retry(production_config, monkeypatch):
+    from utils import production_order_repository
+
+    actual_create = production_order_repository.create_production_order
+    attempts = []
+
+    def fail_first_save(*args, **kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise production_order_repository.ProductionOrderError("測試寫入失敗")
+        return actual_create(*args, **kwargs)
+
+    monkeypatch.setattr(production_order_repository, "create_production_order", fail_first_save)
+    app = workspace_app(production_config).run(timeout=30)
+    app.text_input(key="search_text_tab1").set_value("R002").run()
+    if any(button.key == "recipe_code_review_keep" for button in app.button):
+        app.button(key="recipe_code_review_keep").click().run()
+    app.text_area(key="form_remark_tab1").set_value("Retained note")
+    app.text_input(key="form_weight1_tab1").set_value("25")
+    app.text_input(key="form_count1_tab1").set_value("8")
+    next(button for button in app.button if button.label == "💾 僅儲存生產單").click().run()
+    assert not app.exception
+    assert any("測試寫入失敗" in item.value for item in app.error)
+    assert not app.session_state["new_order_saved"]
+    assert app.text_input(key="form_weight1_tab1").value == "25"
+    assert app.text_input(key="form_count1_tab1").value == "8"
+    assert app.text_area(key="form_remark_tab1").value == "Retained note"
+    next(button for button in app.button if button.label == "💾 僅儲存生產單").click().run()
+    assert not app.exception
+    assert app.session_state["new_order_saved"]
+    saved = [row for row in list_production_orders(production_config) if row["配方編號"] == "R002"]
+    assert len(saved) == 1 and saved[0]["備註"] == "Retained note"
 
 
 def test_switching_production_views_keeps_draft_and_renders_only_the_active_panel(production_config):

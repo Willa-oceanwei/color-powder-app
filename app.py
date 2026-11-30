@@ -5816,6 +5816,7 @@ def render_production_order_workspace():
     from utils.production_print_preview import build_production_order_preview, PRODUCTION_A5_ACTION_STYLE
     from utils.production_order_repository import production_order_recipe_rows
     from utils.recipe_code_review_ui import render_recipe_code_review
+    import math
 
     # ===== 縮小整個頁面最上方空白 =====
     st.markdown("""
@@ -5838,8 +5839,6 @@ def render_production_order_workspace():
 
     # 建立資料夾（若尚未存在）
     Path("data").mkdir(parents=True, exist_ok=True)
-
-    order_file = Path("data/df_order.csv")
 
     # clean_powder_id / fix_leading_zero / normalize_search_text 已在模組層級定義（見上方），
     # 這裡原本重複定義了一份一模一樣的版本，每次 load_recipe() 執行都會重建這 3 個函式物件，
@@ -5888,7 +5887,8 @@ def render_production_order_workspace():
         st.session_state.df_recipe = df_recipe
         st.session_state.production_data_loaded = True
         st.session_state.production_recipe_ids_version = 3
-    
+        st.session_state.pop("production_orders_need_refresh", None)
+
     df_recipe = st.session_state.df_recipe
     df_order = st.session_state.df_order.copy()
     log_performance(
@@ -6135,14 +6135,13 @@ def render_production_order_workspace():
 
         max_seq = 0
 
-        # 優先從最新 Sheet 讀取（避免 session_state 舊資料導致重號）
         try:
-            latest_df = pd.DataFrame(list_production_orders(DATABASE_CONFIG, include_cancelled=True))
+            orders = pd.DataFrame(list_production_orders(DATABASE_CONFIG, include_cancelled=True))
         except Exception:
-            latest_df = st.session_state.get("df_order", pd.DataFrame()).copy()
+            orders = st.session_state.df_order
 
-        if "生產單號" in latest_df.columns:
-            for raw_id in latest_df["生產單號"].astype(str).tolist():
+        if "生產單號" in orders.columns:
+            for raw_id in orders["生產單號"].astype(str):
                 m = id_pattern.match(raw_id.strip())
                 if not m:
                     continue
@@ -6228,17 +6227,6 @@ def render_production_order_workspace():
             if key.startswith(cache_prefixes):
                 st.session_state.pop(key, None)
 
-    def reset_order_draft_state_if_new(new_order_no, new_recipe_code):
-        """開始一張全新的生產單草稿時，清掉上一張單殘留的包裝重量/份數、是否已下載、
-        是否已存檔等暫存狀態，避免新單一開始就沿用舊單的數字，或誤顯示「已下載」。
-        ⚠️ 只有「上一張單還沒存檔、且單號沒變」才視為同一張草稿（例如只是重新 rerun），
-        不清空；只要上一張單已經存檔成功，不論這次算出來的單號是否剛好跟上一張一樣
-        （例如 Sheet 尚未即時反映最新流水號），都一律視為要開始新的一筆，強制清空，
-        避免包裝重量/份數殘留到下一筆。"""
-        reset_production_order_draft_state(
-            st.session_state, new_order_no, new_recipe_code
-        )
-
     # =============== Tab 架構開始 ===============
     if st.session_state.get("order_toast"):
         st.toast(
@@ -6314,6 +6302,18 @@ def render_production_order_workspace():
         horizontal=True, key=PRODUCTION_VIEW_KEY, label_visibility="collapsed",
     )
     retain_production_widgets(st.session_state, production_view)
+    if production_view != "create" and st.session_state.get("production_orders_need_refresh"):
+        try:
+            latest_orders = list_production_orders(
+                DATABASE_CONFIG, include_cancelled=True, include_recipe_snapshot=True,
+            )
+        except Exception:
+            logging.exception("Could not refresh production orders after saving")
+            st.warning("生產單清單暫時無法更新，目前顯示上次載入的資料。")
+        else:
+            df_order = pd.DataFrame(latest_orders).fillna("").astype(str)
+            st.session_state.df_order = df_order
+            st.session_state.pop("production_orders_need_refresh", None)
     # ============================================================
     # Tab 1: 生產單建立
     # ============================================================
@@ -6331,10 +6331,6 @@ def render_production_order_workspace():
         if "downloaded_html_tab1" not in st.session_state:
             st.session_state["downloaded_html_tab1"] = False
         
-        # 初始化 Tab1 使用的 local 變數
-        show_confirm_panel = st.session_state["show_confirm_panel"]
-        order = st.session_state["new_order"]
-
         # ===== 搜尋表單 =====
         # ⚠️ 這裡故意不用 st.form：表單裡的欄位要等「送出」才會生效，
         # 之前搜尋框包在表單裡，換配方編號打完字後下面的結果不會馬上更新，
@@ -6444,141 +6440,79 @@ def render_production_order_workspace():
                 selected_row = None
                 selected_label = None
 
-        if selected_row is not None and len(option_map) == 1:
-            # Keep the draft and its form mounted when editing the same recipe.
-            previous_order = st.session_state.get("new_order") or {}
-            selected_code = str(selected_row.get("配方編號", "")).strip()
-            if str(previous_order.get("配方編號", "")).strip() == selected_code:
-                new_id = previous_order.get("生產單號", "")
-            else:
-                new_id = ""
-            if not new_id:
-                new_id = generate_next_production_order_id()
-                reset_order_draft_state_if_new(new_id, selected_code)
-
-            order = {
-                "生產單號": new_id,
-                "生產日期": datetime.now().strftime("%Y-%m-%d"),
-                "建立時間": (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S"),
-                "配方編號": selected_row.get("配方編號", ""),
-                "顏色": selected_row.get("顏色", ""),
-                "客戶名稱": selected_row.get("客戶名稱", ""),
-                "Pantone 色號": selected_row.get("Pantone色號", ""),
-                "計量單位": selected_row.get("計量單位", ""),
-                "備註": str(selected_row.get("備註", "")).strip(),
-                "重要提醒": str(selected_row.get("重要提醒", "")).strip(),
-                "合計類別": str(selected_row.get("合計類別", "")).strip(),
-                "色粉類別": selected_row.get("色粉類別", "").strip(),
-            }
-        
-            st.session_state["new_order"] = order
-            st.session_state["show_confirm_panel"] = True
-        
-            # 建立 recipe_row_cache
-            st.session_state["recipe_row_cache"] = {
-                k.strip(): ("" if v is None or pd.isna(v) else str(v))
-                for k, v in selected_row.items()
-            }
-        
-            parts = selected_label.split(" | ", 1)
-        
-            if len(parts) > 1:
-                display_label = f"{selected_row['配方編號']} | {parts[1]}"
-            else:
-                display_label = selected_row["配方編號"]
-        
-            st.success(f"已自動選取：{display_label}")
-
-        # Changing the selected recipe opens its draft; an unchanged selection
-        # preserves current inputs. No matches or no selection hide stale inputs.
         active_order = st.session_state.get("new_order") or {}
         active_recipe_code = str(active_order.get("配方編號", "")).strip()
-        selected_recipe_code = str(
-            (selected_row or {}).get("配方編號", "")
-        ).strip()
-        selection_changed = bool(selected_recipe_code and selected_recipe_code != active_recipe_code)
-        should_hide_stale_draft = (
-            bool(active_recipe_code)
-            and (
-                not selected_recipe_code
-                or (len(option_map) > 1 and selected_recipe_code != active_recipe_code)
-            )
-        )
-        if should_hide_stale_draft:
-            reset_order_draft_state_if_new("", "")
-            st.session_state["new_order"] = None
-            st.session_state["show_confirm_panel"] = False
-        
-        # === 處理「新增」按鈕 ===
-        if add_btn or selection_changed:
-            if selected_label is None or selected_label == "請選擇":
+        selected_recipe_code = str((selected_row or {}).get("配方編號", "")).strip()
+        if not selected_recipe_code:
+            if active_recipe_code:
+                reset_production_order_draft_state(st.session_state, "", "")
+            if add_btn:
                 st.warning("請先選擇有效配方")
+        elif selected_recipe_code != active_recipe_code or (add_btn and st.session_state["new_order_saved"]):
+            if selected_row.get("狀態") == "停用":
+                reset_production_order_draft_state(st.session_state, "", "")
+                st.warning("⚠️ 此配方已停用，請勿使用")
             else:
-                if selected_row.get("狀態") == "停用":
-                    st.warning("⚠️ 此配方已停用，請勿使用")
-                else:
-                    order = {}
-    
-                    new_id = generate_next_production_order_id()
-                    reset_order_draft_state_if_new(
-                        new_id, selected_row.get("配方編號", "")
-                    )
-    
-                    main_recipe_code = selected_row.get("配方編號", "").strip()
-                    df_recipe["配方類別"] = df_recipe["配方類別"].astype(str).str.strip()
-                    df_recipe["原始配方"] = df_recipe["原始配方"].astype(str).str.strip()
-                    附加配方 = df_recipe[
-                        (df_recipe["配方類別"] == "附加配方") &
-                        (df_recipe["原始配方"] == main_recipe_code)
-                    ]
-    
-                    all_colorants = []
+                clear_production_merge_cache(selected_recipe_code)
+                new_id = generate_next_production_order_id()
+                reset_production_order_draft_state(st.session_state, new_id, selected_recipe_code, force=True)
+                order = {}
+                main_recipe_code = selected_row.get("配方編號", "").strip()
+                df_recipe["配方類別"] = df_recipe["配方類別"].astype(str).str.strip()
+                df_recipe["原始配方"] = df_recipe["原始配方"].astype(str).str.strip()
+                附加配方 = df_recipe[
+                    (df_recipe["配方類別"] == "附加配方") &
+                    (df_recipe["原始配方"] == main_recipe_code)
+                ]
+
+                all_colorants = []
+                for i in range(1, 9):
+                    id_key = f"色粉編號{i}"
+                    wt_key = f"色粉重量{i}"
+                    id_val = selected_row.get(id_key, "")
+                    wt_val = selected_row.get(wt_key, "")
+                    if id_val or wt_val:
+                        all_colorants.append((id_val, wt_val))
+
+                for _, sub in 附加配方.iterrows():
                     for i in range(1, 9):
                         id_key = f"色粉編號{i}"
                         wt_key = f"色粉重量{i}"
-                        id_val = selected_row.get(id_key, "")
-                        wt_val = selected_row.get(wt_key, "")
+                        id_val = sub.get(id_key, "")
+                        wt_val = sub.get(wt_key, "")
                         if id_val or wt_val:
                             all_colorants.append((id_val, wt_val))
-    
-                    for _, sub in 附加配方.iterrows():
-                        for i in range(1, 9):
-                            id_key = f"色粉編號{i}"
-                            wt_key = f"色粉重量{i}"
-                            id_val = sub.get(id_key, "")
-                            wt_val = sub.get(wt_key, "")
-                            if id_val or wt_val:
-                                all_colorants.append((id_val, wt_val))
-    
-                    order.update({
-                        "生產單號": new_id,
-                        "生產日期": datetime.now().strftime("%Y-%m-%d"),
-                        "建立時間": (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S"),
-                        "配方編號": selected_row.get("配方編號", search_text_tab1),
-                        "顏色": selected_row.get("顏色", ""),
-                        "客戶名稱": selected_row.get("客戶名稱", ""),
-                        "Pantone 色號": selected_row.get("Pantone色號", ""),
-                        "計量單位": selected_row.get("計量單位", ""),
-                        "備註": str(selected_row.get("備註", "")).strip(),
-                        "重要提醒": str(selected_row.get("重要提醒", "")).strip(),
-                        "合計類別": str(selected_row.get("合計類別", "")).strip(),
-                        "色粉類別": selected_row.get("色粉類別", "").strip(),
-                    })
-    
-                    for i in range(1, 9):
-                        id_key = f"色粉編號{i}"
-                        wt_key = f"色粉重量{i}"
-                        if i <= len(all_colorants):
-                            id_val, wt_val = all_colorants[i-1]
-                            order[id_key] = id_val
-                            order[wt_key] = wt_val
-                        else:
-                            order[id_key] = ""
-                            order[wt_key] = ""
-    
-                    st.session_state["new_order"] = order
-                    st.session_state["show_confirm_panel"] = True
-                    rerun_production_order_workspace()
+
+                order.update({
+                    "生產單號": new_id,
+                    "生產日期": datetime.now().strftime("%Y-%m-%d"),
+                    "建立時間": (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S"),
+                    "配方編號": selected_row.get("配方編號", search_text_tab1),
+                    "顏色": selected_row.get("顏色", ""),
+                    "客戶名稱": selected_row.get("客戶名稱", ""),
+                    "Pantone 色號": selected_row.get("Pantone色號", ""),
+                    "計量單位": selected_row.get("計量單位", ""),
+                    "備註": str(selected_row.get("備註", "")).strip(),
+                    "重要提醒": str(selected_row.get("重要提醒", "")).strip(),
+                    "合計類別": str(selected_row.get("合計類別", "")).strip(),
+                    "色粉類別": selected_row.get("色粉類別", "").strip(),
+                })
+
+                for i in range(1, 9):
+                    id_key = f"色粉編號{i}"
+                    wt_key = f"色粉重量{i}"
+                    if i <= len(all_colorants):
+                        id_val, wt_val = all_colorants[i-1]
+                        order[id_key] = id_val
+                        order[wt_key] = wt_val
+                    else:
+                        order[id_key] = ""
+                        order[wt_key] = ""
+
+                st.session_state["new_order"] = order
+                st.session_state["show_confirm_panel"] = True
+        if selected_row is not None and len(option_map) == 1 and st.session_state["show_confirm_panel"]:
+            st.success(f"已自動選取：{selected_label}")
 
         # ===== 顯示「新增後欄位填寫區塊」（必須在按鈕處理之外）=====
         order = st.session_state.get("new_order")
@@ -6604,11 +6538,6 @@ def render_production_order_workspace():
             recipe_row = {}
         
         show_confirm_panel = st.session_state.get("show_confirm_panel", False)
-
-        # ===== 將配方欄位帶入 order =====
-        for field in ["合計類別", "備註", "重要提醒"]:
-            if field in recipe_row:
-                order[field] = recipe_row.get(field, "")
 
         # ===== 處理附加配方 =====
         if recipe_id:
@@ -6781,57 +6710,57 @@ def render_production_order_workspace():
                     </div>
                     """, unsafe_allow_html=True)
             
-                c5, c6, c7, c8 = st.columns(4)
-                c5.text_input("計量單位", value=recipe_row.get("計量單位", "kg"), disabled=True, key="form_unit_tab1")
-                # These widget keys are seeded by
-                # initialize_production_order_recipe_widgets().  Do not also pass a
-                # value= argument: Streamlit treats that as a second default source
-                # and intermittently displays a Session State conflict warning.
-                color = c6.text_input("顏色", key="form_color_tab1")
-                pantone = c7.text_input("Pantone 色號", key="form_pantone_tab1")
-                raw_material = c8.text_input("原料", key="form_raw_material_tab1")
-            
-                # ===== 重要提醒 / 合計類別 / 比例（同一橫列）=====
-                col_note, col_total, col_ratio = st.columns([0.5, 0.25, 0.25])
-            
-                with col_note:
-                    important_note = st.text_input(
-                        "重要提醒",
-                        key="form_important_note_tab1"
-                    )
-            
-                with col_total:
-                    total_category = st.text_input(
-                        "合計類別",
-                        disabled=True,
-                        key="form_total_category_tab1"
-                    )
-            
-                with col_ratio:
-                    r1 = recipe_row.get("比例1", "")
-                    r2 = recipe_row.get("比例2", "")
-                    r3 = recipe_row.get("比例3", "")
-            
-                    ratio_text = ""
-                    if r1 or r2 or r3:
-                        ratio_text = ":".join([p for p in [r1, r2, r3] if p]) + " g/kg"
-            
-                    st.text_input(
-                        "比例",
-                        value=ratio_text,
-                        disabled=True,
-                        key="form_ratio_tab1"
-                    )
-            
-                # ===== 備註（整行橫條）=====
-                remark = st.text_area(
-                    "備註",
-                    height=100,
-                    key="form_remark_tab1"
-                )
-            
                 form_revision = st.session_state.get("production_package_form_revision", 0)
                 with st.form(f"production_packages_{form_revision}", enter_to_submit=False, border=False):
+                    c5, c6, c7, c8 = st.columns(4)
+                    c5.text_input("計量單位", value=recipe_row.get("計量單位", "kg"), disabled=True, key="form_unit_tab1")
+                    # These widget keys are seeded by
+                    # initialize_production_order_recipe_widgets().  Do not also pass a
+                    # value= argument: Streamlit treats that as a second default source
+                    # and intermittently displays a Session State conflict warning.
+                    color = c6.text_input("顏色", key="form_color_tab1")
+                    pantone = c7.text_input("Pantone 色號", key="form_pantone_tab1")
+                    raw_material = c8.text_input("原料", key="form_raw_material_tab1")
+
+                    # ===== 重要提醒 / 合計類別 / 比例（同一橫列）=====
+                    col_note, col_total, col_ratio = st.columns([0.5, 0.25, 0.25])
+
+                    with col_note:
+                        important_note = st.text_input(
+                            "重要提醒",
+                            key="form_important_note_tab1"
+                        )
+
+                    with col_total:
+                        total_category = st.text_input(
+                            "合計類別",
+                            disabled=True,
+                            key="form_total_category_tab1"
+                        )
+
+                    with col_ratio:
+                        r1 = recipe_row.get("比例1", "")
+                        r2 = recipe_row.get("比例2", "")
+                        r3 = recipe_row.get("比例3", "")
+
+                        ratio_text = ""
+                        if r1 or r2 or r3:
+                            ratio_text = ":".join([p for p in [r1, r2, r3] if p]) + " g/kg"
+
+                        st.text_input(
+                            "比例",
+                            value=ratio_text,
+                            disabled=True,
+                            key="form_ratio_tab1"
+                        )
+
+                    # ===== 備註（整行橫條）=====
+                    remark = st.text_area(
+                        "備註",
+                        height=100,
+                        key="form_remark_tab1"
+                    )
+
                     with st.container(border=True):
                         st.markdown("**📦 包裝重量與份數**")
                         w_cols = st.columns(4)
@@ -6877,13 +6806,16 @@ def render_production_order_workspace():
                     save_col, oem_col, draft_col = st.columns(3)
                     submitted = save_col.form_submit_button("💾 僅儲存生產單")
                     continue_to_oem = recipe_is_colorant and oem_col.form_submit_button("✅ 儲存並轉代工管理")
-                    draft_committed = draft_col.form_submit_button("暫存包裝", help="切換分頁前可暫存重量和份數")
+                    draft_committed = draft_col.form_submit_button("暫存包裝", help="切換分頁前可暫存目前輸入的內容")
 
                 if draft_committed:
-                    st.toast("已暫存包裝重量和份數。")
+                    st.toast("已暫存目前輸入的內容。")
 
                 is_colorant = recipe_is_colorant
-                if submitted or continue_to_oem:
+                save_feedback = st.empty()
+                saved = st.session_state["new_order_saved"]
+                save_requested = (submitted or continue_to_oem) and not saved
+                if save_requested:
             
                     packages = [
                         (
@@ -6897,14 +6829,29 @@ def render_production_order_workspace():
                         for i, (weight, count) in enumerate(packages, 1)
                         if bool(weight) != bool(count)
                     ]
+                    validation_error = ""
                     if missing:
-                        st.toast("、".join(missing) + "，請補齊後再儲存。", icon="⚠️")
-                        st.stop()
-                    if not any(weight and count for weight, count in packages):
-                        st.toast("請至少填寫一組包裝重量和份數，才能儲存生產單。", icon="⚠️")
-                        st.stop()
+                        validation_error = "、".join(missing) + "，請補齊後再儲存。"
+                    elif not any(weight and count for weight, count in packages):
+                        validation_error = "請至少填寫一組包裝重量和份數，才能儲存生產單。"
+                    else:
+                        try:
+                            package_numbers = [
+                                tuple(float(value.replace(",", "")) if value else 0.0 for value in pair)
+                                for pair in packages
+                            ]
+                            if any(not math.isfinite(value) for pair in package_numbers for value in pair):
+                                validation_error = "包裝重量與份數請填寫數字。"
+                        except ValueError:
+                            validation_error = "包裝重量與份數請填寫數字。"
+                    if validation_error:
+                        st.toast(validation_error, icon="⚠️")
+                        save_feedback.warning(validation_error)
+                        save_requested = False
 
-                    # ===== 寫回 order（你原本的邏輯）=====
+                if save_requested:
+                    order = dict(order)
+                    # ===== 將這次送出的欄位寫入生產單 =====
                     order["顏色"] = st.session_state.form_color_tab1
                     order["Pantone 色號"] = st.session_state.form_pantone_tab1
                     order["料"] = st.session_state.form_raw_material_tab1
@@ -6928,34 +6875,6 @@ def render_production_order_workspace():
                         for i in range(1, 5)
                     }
             
-                    # =================================================
-                    # 🔒 Step 1：建立本次儲存內容快照（防重複）
-                    # =================================================
-                    current_snapshot = {
-                        "顏色": order["顏色"],
-                        "Pantone 色號": order["Pantone 色號"],
-                        "原料": order["料"],
-                        "備註": order["備註"],
-                        "重要提醒": order["重要提醒"],
-                        "合計類別": order["合計類別"],
-                        "出貨數量顯示方式": order["出貨數量顯示方式"],
-                        "包裝": [
-                            (
-                                order.get(f"包裝重量{i}", ""),
-                                order.get(f"包裝份數{i}", "")
-                            )
-                            for i in range(1, 5)
-                        ]
-                    }
-            
-                    # =================================================
-                    # 🛑 Step 2：若與上次儲存完全相同 → 阻止
-                    # =================================================
-                    last_snapshot = st.session_state.get("last_saved_order_snapshot")
-                    if last_snapshot == current_snapshot:
-                        st.warning("⚠️ 此生產單內容未變更，已避免重複儲存")
-                        st.stop()
-            
                     # ===== 你原本的色粉 / 淨重計算 =====
                     raw_net_weight = recipe_row.get("淨重", 0)
                     try:
@@ -6964,9 +6883,7 @@ def render_production_order_workspace():
                         net_weight = 0.0
 
                     color_weight_list = []
-                    for i in range(1, 5):
-                        w_str = st.session_state.get(f"form_weight{i}_tab1", "").strip()
-                        weight = float(w_str) if w_str else 0.0
+                    for i, (weight, _) in enumerate(package_numbers, 1):
                         if weight > 0:
                             color_weight_list.append({
                                 "項次": i,
@@ -6977,14 +6894,7 @@ def render_production_order_workspace():
                     order["色粉合計清單"] = color_weight_list
                     order["色粉合計類別"] = recipe_row.get("合計類別", "")
             
-                    # =================================================
-                    # ✅ Step 3：儲存成功後，記住這次內容
-                    # =================================================
-            
-                    # 低庫存檢查
-                    # 📌 4️⃣ 低庫存檢查（統一與庫存區邏輯）
-                    # ============================================================
-
+                    # 低庫存檢查（沿用庫存區邏輯）
                     last_stock = st.session_state.get("last_final_stock", {}).copy()
                     normalized_last_stock = {
                         str(k).strip().upper(): v for k, v in last_stock.items()
@@ -7168,16 +7078,24 @@ def render_production_order_workspace():
                         order["_merge_old_order_no"] = old_order_no_for_merge
 
                     try:
-                        if order.get("_merge_applied"):
-                            update_production_order(
-                                DATABASE_CONFIG, order, expected_recipe_rows=all_recipes_for_check,
-                            )
-                        else:
-                            if not st.session_state.get("new_order_saved", False):
+                        with st.spinner("正在儲存生產單…"):
+                            if order.get("_merge_applied"):
+                                update_production_order(
+                                    DATABASE_CONFIG, order, expected_recipe_rows=all_recipes_for_check,
+                                )
+                            else:
                                 order["生產單號"] = generate_next_production_order_id()
-                            create_production_order(
-                                DATABASE_CONFIG, order, expected_recipe_rows=all_recipes_for_check,
-                            )
+                                create_production_order(
+                                    DATABASE_CONFIG, order, expected_recipe_rows=all_recipes_for_check,
+                                )
+                    except ProductionOrderError as exc:
+                        save_feedback.error(f"❌ 寫入失敗：{exc}")
+                        st.session_state["production_data_loaded"] = False
+                        invalidate_read_cache(DATABASE_CONFIG)
+                    except Exception:
+                        logging.exception("Could not save production order")
+                        save_feedback.error("❌ 生產單儲存未完成。已保留輸入，請稍後再試。")
+                    else:
                         st.session_state.new_order = order
                         st.session_state["last_final_stock"] = last_stock
                         st.session_state.new_order_saved = True
@@ -7188,17 +7106,9 @@ def render_production_order_workspace():
                             "a5_downloaded": False,
                         }
                         st.session_state.setdefault(f"show_big_label_{order['生產單號']}", False)
-                        st.session_state.last_saved_order_snapshot = current_snapshot
-                        df_order = pd.DataFrame(list_production_orders(DATABASE_CONFIG, include_cancelled=True, include_recipe_snapshot=True)).fillna("").astype(str)
-                        df_order.drop(columns=["_recipe_snapshot_json", "_package_recipe_unit", "_package_recipe_category"],
-                                      errors="ignore").to_csv(
-                            "data/order.csv", index=False, encoding="utf-8-sig"
-                        )
-                        st.session_state.df_order = df_order
-                        st.success(f"✅ 生產單 {order['生產單號']} 已存至 Turso，等待 Sheet PUSH！")
-                        # ✅【防止重複儲存】只有真的寫入成功才記住
-                        st.session_state.last_saved_order_snapshot = current_snapshot
-                
+                        st.session_state["production_orders_need_refresh"] = True
+                        save_feedback.success(f"✅ 生產單 {order['生產單號']} 已儲存。")
+
                         if merge_decision == "merge" and is_colorant and merge_match.get("代工單號"):
                             # ===== 色母合併：不建立新代工單，改成更新既有代工單的數量 =====
                             try:
@@ -7278,10 +7188,14 @@ def render_production_order_workspace():
                                 "已交貨": "",
                                 "交貨備註": ""
                             }
-                            create_outsourcing_order(DATABASE_CONFIG, oem_row_dict)
-                
-                            oem_msg = f"🎉 已建立代工單號：{oem_id}（{oem_qty} kg）\n💡 請至「代工管理」分頁編輯"
-                            st.toast(oem_msg)
+                            try:
+                                create_outsourcing_order(DATABASE_CONFIG, oem_row_dict)
+                            except Exception:
+                                logging.exception("Could not create outsourcing order after saving production order")
+                                st.warning(f"生產單 {order['生產單號']} 已儲存，代工單未建立。")
+                            else:
+                                oem_msg = f"🎉 已建立代工單號：{oem_id}（{oem_qty} kg）\n💡 請至「代工管理」分頁編輯"
+                                st.toast(oem_msg)
 
                         # 合併存檔成功後：強制立刻重新整批計算一次庫存，
                         # 不等原本的 3 分鐘節流，讓合併後的庫存警示馬上是最新正確的數字。
@@ -7299,14 +7213,9 @@ def render_production_order_workspace():
                         ):
                             st.session_state.pop(_k, None)
             
-                    except ProductionOrderError as exc:
-                        st.error(f"❌ 寫入失敗：{exc}")
-                        st.session_state["production_data_loaded"] = False
-                        invalidate_read_cache(DATABASE_CONFIG)
-                        st.stop()
-                    except Exception as e:
-                        st.error(f"❌ 寫入失敗：{e}")
-                
+                elif saved:
+                    save_feedback.success(f"✅ 生產單 {order['生產單號']} 已儲存。")
+
             # 產生列印 HTML 按鈕
             show_ids = st.toggle("列印時顯示附加配方編號", value=False, key="show_ids_tab1")
 
@@ -7387,14 +7296,7 @@ def render_production_order_workspace():
                     on_click=mark_html_downloaded
                 )
                 
-            with col3:
-                if st.button("🔙 返回", key="back_button_tab1"):
-                    st.session_state.new_order = None
-                    st.session_state.show_confirm_panel = False
-                    st.session_state.new_order_saved = False
-                    st.session_state.downloaded_html_tab1 = False
-                    st.session_state.pop("recipe_init_done", None)
-                    rerun_production_order_workspace()
+            col3.button("🔙 返回", key="back_button_tab1", on_click=clear_production_draft)
 
             with online_col.popover("線上列印 A5", use_container_width=True,
                                     disabled=not st.session_state.get("new_order_saved", False)):
@@ -7445,6 +7347,7 @@ def render_production_order_workspace():
                 try:
                     latest_order_df = pd.DataFrame(list_production_orders(DATABASE_CONFIG, include_cancelled=True, include_recipe_snapshot=True))
                     st.session_state.df_order = latest_order_df.copy()
+                    st.session_state.pop("production_orders_need_refresh", None)
                     st.toast("已從 Turso 重新載入生產單資料", icon="🔄")
                 except Exception as e:
                     st.toast(f"重新載入失敗：{e}", icon="❌")
