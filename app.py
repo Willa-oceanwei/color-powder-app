@@ -12,6 +12,7 @@ from google.oauth2.service_account import Credentials
 import pandas as pd
 import json
 import re
+import unicodedata
 import uuid
 import html as html_escape
 from pathlib import Path        
@@ -11603,26 +11604,20 @@ elif menu == "庫存區":
 
         def normalize_inventory_text(raw_value):
             return (
-                str(raw_value or "")
+                unicodedata.normalize("NFKC", raw_value)
                 .strip()
-                .replace("Ｋ", "K")
-                .replace("ｋ", "K")
+                .upper()
                 .replace("公斤", "K")
                 .replace("公克", "G")
                 .replace("克", "G")
-                .replace("kg", "K")
                 .replace("KG", "K")
-                .replace("Kg", "K")
-                .replace("g", "G")
-                .replace("G", "G")
                 .replace("×", "*")
-                .replace("x", "*")
                 .replace("X", "*")
-                .replace("＊", "*")
-                .replace("＋", "+")
-                .replace("，", "+")
                 .replace(",", "+")
             )
+
+        def audit_parse_failure(reason):
+            return {"kg": 0.0, "ok": False, "說明": "", "失敗原因": reason}
 
         def parse_inventory_text(raw_value):
             """解析現場常見盤點寫法，回傳 kg 數、計算說明與失敗原因。"""
@@ -11632,13 +11627,17 @@ elif menu == "庫存區":
 
             text = normalize_inventory_text(original)
             if re.search(r"半|剩|約|左右|不到|一些|少量", text):
-                return {"kg": 0.0, "ok": False, "說明": "", "失敗原因": "含模糊文字，需人工確認"}
+                return audit_parse_failure("含模糊文字，需人工確認")
 
             # 保留括號內的實際算式，例如 30K(10K*3袋) 以 10K*3 為準。
-            paren_exprs = re.findall(r"[（(]([^()（）]+)[）)]", text)
-            parse_target = "+".join(paren_exprs) if paren_exprs else re.sub(r"[（(][^()（）]+[）)]", "", text)
-            parse_target = re.sub(r"(桶|箱|袋|包|罐|支|pcs|PCS)", "", parse_target)
-            parse_target = parse_target.replace(" ", "")
+            paren_exprs = [part for part in re.findall(r"\(([^()]+)\)", text) if re.search(r"\d\s*[KG](?![A-Z])", part)]
+            parse_target = "+".join(paren_exprs) if paren_exprs else re.sub(r"\([^()]+\)", "", text)
+            parse_target = re.sub(r"\s+", "", parse_target)
+            pack_unit = r"(?:桶|箱|袋|包|罐|支|PCS)"
+            parse_target = re.sub(rf"([KG]\*\d+(?:\.\d+)?){pack_unit}", r"\1", parse_target)
+            parse_target = re.sub(rf"(?<![\d.])0{pack_unit}", "0K", parse_target)
+            if re.search(rf"\d{pack_unit}", parse_target):
+                return audit_parse_failure("有包裝件數，缺少可換算的重量")
 
             token_pattern = re.compile(r"(\d+(?:\.\d+)?)\s*([KG])?(?:\s*\*\s*(\d+(?:\.\d+)?))?")
             tokens = token_pattern.findall(parse_target)
@@ -11663,6 +11662,46 @@ elif menu == "庫存區":
 
             return {"kg": total, "ok": True, "說明": "+".join(explanations), "失敗原因": ""}
 
+        def parse_audit_packages(raw_value):
+            """記錄桶、箱、袋件數，並沿用盤點重量解析。"""
+            original = "" if pd.isna(raw_value) else str(raw_value).strip()
+            text = re.sub(r"\s+", "", normalize_inventory_text(original))
+            counts = {}
+            missing_weight = False
+            weight = r"\d+(?:\.\d+)?[KG]"
+            unit = "[桶箱袋]"
+            package_pattern = re.compile(
+                rf"(?P<weight>{weight})\*(?P<weight_count>\d+)(?P<weight_unit>{unit})"
+                rf"|(?<![\d.])(?P<count>\d+)(?P<unit>{unit})"
+                rf"(?:\((?P<annotation>{weight})(?:\*(?P<repeat>\d+)(?P<repeat_unit>{unit})?)?\)"
+                rf"|\*(?P<each>{weight}))?"
+            )
+
+            def use_package_weight(match):
+                nonlocal missing_weight
+                kind = match["weight_unit"] or match["unit"]
+                count = int(match["weight_count"] or match["count"])
+                counts[kind] = counts.get(kind, 0) + count
+                if match["weight"] or match["each"]:
+                    return f"{match['weight'] or match['each']}*{count}"
+                if match["annotation"] and (
+                    (match["repeat"] is None and count == 1)
+                    or (match["repeat"] is not None and int(match["repeat"]) == count
+                        and match["repeat_unit"] in (None, kind))
+                ):
+                    return f"{match['annotation']}*{count}"
+                if count or match["annotation"]:
+                    missing_weight = True
+                return "0K"
+
+            weight_text = package_pattern.sub(use_package_weight, text)
+            parsed = (
+                audit_parse_failure("有包裝件數，重量未填或與件數不符")
+                if missing_weight else parse_inventory_text(weight_text)
+            )
+            parsed["件數"] = "＋".join(f"{counts[kind]}{kind}" for kind in "桶箱袋" if kind in counts)
+            return parsed
+
         def read_audit_upload(uploaded_file):
             file_name = uploaded_file.name.lower()
             uploaded_file.seek(0)
@@ -11673,20 +11712,25 @@ elif menu == "庫存區":
             raise ValueError("僅支援 xlsx、csv、ods 檔案。")
 
         def normalize_audit_columns(raw_df):
+            def header_key(value):
+                return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(value))).casefold()
+
             df = raw_df.copy()
             df.columns = [str(c).strip() for c in df.columns]
             aliases = {
                 "儲位": ["儲位", "位置", "區域", "倉位", "存放位置", "Location", "location"],
                 "色粉編號": ["色粉編號", "色粉", "編號", "原料編號", "品號", "貨號", "代號", "色粉代號"],
-                "已分裝(流動，kg)": ["已分裝(流動，kg)", "已分裝", "流動", "流動kg", "已分裝kg", "零散", "零散kg", "流動庫存"],
+                "已分裝(流動，kg)": ["已分裝(流動，kg)", "已分裝(流動)", "已分裝", "流動", "流動kg", "已分裝kg", "零散", "零散kg", "流動庫存"],
                 "桶／箱 / 袋 (完整)": ["桶／箱 / 袋 (完整)", "桶/箱/袋(完整)", "桶／箱／袋", "完整", "完整包裝", "桶", "箱", "袋", "整桶", "整箱", "整袋"],
                 "備註": ["備註", "說明", "memo", "Memo", "Remark", "remark"],
             }
             rename_map = {}
+            source_columns = {header_key(col): col for col in df.columns}
             for target, candidates in aliases.items():
                 for candidate in candidates:
-                    if candidate in df.columns:
-                        rename_map[candidate] = target
+                    source_col = candidate if candidate in df.columns else source_columns.get(header_key(candidate))
+                    if source_col is not None:
+                        rename_map[source_col] = target
                         break
             df = df.rename(columns=rename_map)
 
@@ -11764,10 +11808,10 @@ elif menu == "庫存區":
                     audit_df = audit_df[audit_df["色粉編號"] != ""].copy()
 
                     split_parsed = audit_df["已分裝(流動，kg)"].map(parse_inventory_text).apply(pd.Series).add_prefix("已分裝")
-                    pack_parsed = audit_df["桶／箱 / 袋 (完整)"].map(parse_inventory_text).apply(pd.Series).add_prefix("完整包裝")
+                    pack_parsed = audit_df["桶／箱 / 袋 (完整)"].map(parse_audit_packages).apply(pd.Series).add_prefix("完整包裝")
                     audit_df = pd.concat([audit_df, split_parsed, pack_parsed], axis=1)
                     audit_df["解析成功"] = audit_df["已分裝ok"] & audit_df["完整包裝ok"]
-                    audit_df["盤點量_kg"] = audit_df["已分裝kg"] + audit_df["完整包裝kg"]
+                    audit_df["盤點量_kg"] = (audit_df["已分裝kg"] + audit_df["完整包裝kg"]).where(audit_df["解析成功"])
                     audit_df["計算說明"] = (
                         "已分裝：" + audit_df["已分裝說明"].astype(str) +
                         "；完整：" + audit_df["完整包裝說明"].astype(str)
@@ -11794,7 +11838,7 @@ elif menu == "庫存區":
                         merged_df["期末庫存"] = merged_df["期末庫存"].fillna("0 g")
                         merged_df["差異_kg"] = merged_df["盤點量_kg"] - merged_df["系統庫存_kg"]
                         merged_df["差異率"] = merged_df.apply(
-                            lambda r: "—" if abs(r["系統庫存_kg"]) < 0.000001 else f"{(r['差異_kg'] / r['系統庫存_kg']) * 100:.2f}%",
+                            lambda r: "—" if not r["解析成功"] or abs(r["系統庫存_kg"]) < 0.000001 else f"{(r['差異_kg'] / r['系統庫存_kg']) * 100:.2f}%",
                             axis=1,
                         )
                         merged_df["狀態"] = merged_df.apply(
@@ -11803,13 +11847,13 @@ elif menu == "庫存區":
                         )
                         merged_df["已確認"] = False
                         merged_df["處理方式"] = ""
-                        merged_df["盤點量"] = merged_df["盤點量_kg"].map(format_stock_kg)
+                        merged_df["盤點量"] = merged_df["盤點量_kg"].map(format_stock_kg, na_action="ignore").fillna("—")
                         merged_df["系統庫存"] = merged_df["系統庫存_kg"].map(format_stock_kg)
-                        merged_df["差異"] = merged_df["差異_kg"].map(format_stock_kg)
+                        merged_df["差異"] = merged_df["差異_kg"].map(format_stock_kg, na_action="ignore").fillna("—")
 
                         result_cols = [
                             "已確認", "處理方式", "狀態", "儲位", "色粉編號", "是否已建檔", "系統庫存", "盤點量", "差異", "差異率",
-                            "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "計算說明", "解析失敗原因", "期初庫存", "區間進貨", "區間用量", "系統備註", "備註",
+                            "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "完整包裝件數", "計算說明", "解析失敗原因", "期初庫存", "區間進貨", "區間用量", "系統備註", "備註",
                         ]
                         result_df = merged_df[result_cols].sort_values(["狀態", "儲位", "色粉編號"]).reset_index(drop=True)
                         st.session_state["stock_audit_result"] = result_df
@@ -11930,7 +11974,9 @@ elif menu == "庫存區":
             if not failed_df.empty:
                 st.markdown("#### 待人工確認")
                 st.dataframe(
-                    customer_display.frame(failed_df[["儲位", "色粉編號", "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "解析失敗原因"]]),
+                    customer_display.frame(failed_df.reindex(columns=[
+                        "儲位", "色粉編號", "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "完整包裝件數", "解析失敗原因",
+                    ])),
                     use_container_width=True,
                     hide_index=True,
                 )
@@ -11942,7 +11988,7 @@ elif menu == "庫存區":
         with guide_col:
             with st.expander("支援格式範例", expanded=False):
                 st.markdown(
-                    '<div class="stock-audit-note">已分裝＋完整包裝會加總為盤點量；g 會自動換算為 kg。</div>',
+                    '<div class="stock-audit-note">已分裝與完整包裝的重量加總為盤點量。桶、箱、袋件數另列，缺少重量時標示待人工確認。</div>',
                     unsafe_allow_html=True,
                 )
                 st.dataframe(
