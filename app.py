@@ -11355,7 +11355,7 @@ elif menu == "庫存區":
     # Tab 2：庫存查詢
     # ====================================================================
     # ✅ 優化重點：
-    #   1. 只有按下「計算庫存」才執行 API / 計算
+    #   1. 送出庫存查詢表單才執行計算
     #   2. 結果快取到 session_state["stock_query_result"]
     #   3. 相同查詢條件（簽名）不重算，直接顯示快取結果
     # ====================================================================
@@ -11395,7 +11395,7 @@ elif menu == "庫存區":
         )
         st.session_state[use_date_range_key] = use_date_range
 
-        with st.container(border=True):
+        with st.form("stock_query_form", enter_to_submit=True, border=True):
             col1, col2 = st.columns(2)
             query_start = col1.date_input("查詢起日", key="stock_start_query", disabled=not use_date_range)
             query_end   = col2.date_input("查詢迄日", key="stock_end_query", disabled=not use_date_range)
@@ -11409,7 +11409,7 @@ elif menu == "庫存區":
                     index=0, key="match_mode"
                 )
 
-            submit_t2 = st.button("計算庫存")
+            submit_t2 = st.form_submit_button("計算庫存")
 
         if not use_date_range:
             st.caption("ℹ️ 未使用日期區間：預設查詢從期初庫存（若無期初則從最早資料）到今天的庫存。")

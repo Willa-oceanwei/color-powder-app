@@ -30,7 +30,7 @@ DATABASE_CONFIG = None
 reads = st.session_state['reads'] = []
 def list_inventory_movements(config):
     reads.append('movements')
-    return []
+    return st.session_state.get('movements', [])
 def list_recipes(config):
     reads.append('recipes')
     return []
@@ -72,6 +72,32 @@ def test_inventory_only_renders_and_loads_the_selected_view():
     assert not app.exception
     assert app.session_state["reads"] == ["customer inventory"]
     assert "✅ 新增" in {w.label for w in app.button}
+
+
+def test_inventory_query_submits_all_conditions_from_the_enter_enabled_form():
+    app = inventory_app().run()
+    app.session_state["movements"] = [
+        {"類型": "進貨", "色粉編號": code, "日期": "2026-01-01",
+         "日期時間": "2026-01-01 12:00:00", "數量": quantity, "單位": "kg"}
+        for code, quantity in [("4356", 46), ("4356A", 15)]
+    ]
+    app.radio(key="inventory_view").set_value("query").run()
+    assert not app.exception
+    form = next(block.proto.form for block in app.get("form")
+                if block.proto.form.form_id == "stock_query_form")
+    assert form.enter_to_submit
+    powder = app.text_input(key="stock_powder").set_value("4356")
+    match = app.selectbox(key="match_mode").set_value("精準匹配")
+    submit, = app.button
+    assert submit.proto.is_form_submitter
+    assert powder.proto.form_id == match.proto.form_id == submit.proto.form_id == form.form_id
+    assert not app.dataframe
+
+    submit.click().run()
+    assert not app.exception
+    result = app.dataframe[0].value
+    assert result["色粉編號"].tolist() == ["4356"]
+    assert result["期末庫存"].tolist() == ["46 kg"]
 
 
 def test_switching_inventory_views_retains_unsubmitted_inputs_and_refreshes_orders():
