@@ -11255,11 +11255,35 @@ elif menu == "庫存區":
             submit_t1 = st.button("💾 儲存初始庫存")
 
         if submit_t1:
-            if not ini_powder.strip():
+            entered_powder_id = ini_powder.strip()
+            normalized_powder_id = normalize_color_powder_id(entered_powder_id)
+            if not normalized_powder_id:
                 st.warning("⚠️ 請輸入色粉編號！")
                 st.stop()
 
-            powder_id  = ini_powder.strip()
+            try:
+                registered_ids = {
+                    row["colorpowder_id"]
+                    for row in list_color_powders(DATABASE_CONFIG, include_inactive=True)
+                }
+            except Exception:
+                st.error("目前無法讀取色粉主檔，請稍後再儲存初始庫存。")
+                st.stop()
+
+            powder_id = entered_powder_id
+            if powder_id not in registered_ids:
+                matching_ids = [
+                    candidate for candidate in registered_ids
+                    if normalize_color_powder_id(candidate) == normalized_powder_id
+                ]
+                if not matching_ids:
+                    st.error(f"找不到色粉編號「{entered_powder_id}」，請核對色粉主檔。")
+                    st.stop()
+                if len(matching_ids) > 1:
+                    st.error("有多筆相似的色粉編號，請依色粉主檔輸入完整編號及大小寫。")
+                    st.stop()
+                powder_id = matching_ids[0]
+
             try:
                 qty_val = float(ini_qty)
             except Exception:
@@ -11291,12 +11315,16 @@ elif menu == "庫存區":
                 (df_stock.get("類型", "").astype(str).str.strip() == "初始") &
                 (df_stock.get("色粉編號", "").astype(str).str.strip() == powder_id)
             ] if not df_stock.empty else pd.DataFrame()
-            if not existing_initial.empty:
-                existing_record = latest_initial_inventory_record(existing_initial.to_dict("records"))
-                existing_sync_id = str((existing_record or {}).get("_sync_id", "")).strip()
-                update_inventory_movement(DATABASE_CONFIG, existing_sync_id, initial_stock_row)
-            else:
-                create_inventory_movement(DATABASE_CONFIG, initial_stock_row)
+            try:
+                if not existing_initial.empty:
+                    existing_record = latest_initial_inventory_record(existing_initial.to_dict("records"))
+                    existing_sync_id = str((existing_record or {}).get("_sync_id", "")).strip()
+                    update_inventory_movement(DATABASE_CONFIG, existing_sync_id, initial_stock_row)
+                else:
+                    create_inventory_movement(DATABASE_CONFIG, initial_stock_row)
+            except InventoryError as exc:
+                st.error(f"初始庫存儲存失敗：{exc}")
+                st.stop()
 
             # 初始庫存同時影響查詢、盤點、生產單及色母庫存；所有衍生結果
             # 必須一起失效，不能讓「查詢」繼續顯示儲存前的 session 快照。
