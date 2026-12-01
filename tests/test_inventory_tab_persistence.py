@@ -20,8 +20,11 @@ import sys
 sys.path.insert(0, {root!r})
 from pathlib import Path
 from types import SimpleNamespace
+import uuid
 import streamlit as st
-from utils.inventory_audit import recent_confirmed_audit_keys
+from utils.inventory_audit import latest_initial_inventory_record, recent_confirmed_audit_keys
+from utils.inventory_repository import InventoryError
+from utils.recipe_repository import normalize_color_powder_id
 from utils.inventory_navigation import (
     CUSTOMER_STOCK_INPUTS, INVENTORY_VIEW_KEY, INVENTORY_VIEWS, MOVEMENT_VIEWS,
     ORDER_VIEWS, RECIPE_VIEWS, remember_audit_upload, retain_inventory_widgets, selected_inventory_view,
@@ -40,9 +43,17 @@ def list_production_orders(config, *, include_cancelled, include_recipe_snapshot
     if st.session_state.get('orders_unavailable'):
         raise RuntimeError('temporary read failure')
     return st.session_state.get('orders', [])
-def list_color_powders(config):
+def list_color_powders(config, *, include_inactive=False):
     reads.append('powders')
-    return []
+    return st.session_state.get('registered_powders', [])
+def create_inventory_movement(config, row):
+    if st.session_state.get('inventory_save_rejected'):
+        raise InventoryError('庫存資料已變更')
+    st.session_state['initial_stock_write'] = ('create', None, row)
+def update_inventory_movement(config, sync_id, row):
+    st.session_state['initial_stock_write'] = ('update', sync_id, row)
+def invalidate_inventory_caches():
+    pass
 def list_customer_inventory_records(config):
     reads.append('customer inventory')
     return []
@@ -54,6 +65,61 @@ customer_display = SimpleNamespace(
 )
 retain_inventory_widgets(st.session_state, selected_inventory_view(st.session_state))
 """ + body)
+
+
+def test_initial_stock_uses_registered_id_for_create_and_update():
+    app = inventory_app().run()
+    app.session_state["registered_powders"] = [{"colorpowder_id": "C2"}]
+    app.text_input(key="ini_color").set_value("c2")
+    app.number_input(key="ini_qty").set_value(12.5)
+    next(button for button in app.button if button.label == "💾 儲存初始庫存").click().run()
+
+    assert not app.exception
+    action, sync_id, row = app.session_state["initial_stock_write"]
+    assert (action, sync_id, row["色粉編號"], row["數量"]) == ("create", None, "C2", "12.5")
+
+    app.session_state["movements"] = [{
+        "類型": "初始", "色粉編號": "C2", "日期": "2026/11/30", "數量": "12.5",
+        "單位": "g", "備註": "", "_sync_id": "c2-existing",
+    }]
+    app.text_input(key="ini_color").set_value("c 2")
+    app.number_input(key="ini_qty").set_value(15.0)
+    next(button for button in app.button if button.label == "💾 儲存初始庫存").click().run()
+
+    assert not app.exception
+    action, sync_id, row = app.session_state["initial_stock_write"]
+    assert (action, sync_id, row["色粉編號"], row["數量"]) == ("update", "c2-existing", "C2", "15.0")
+
+
+def test_initial_stock_rejects_missing_or_ambiguous_ids_preserving_the_form():
+    app = inventory_app().run()
+    app.session_state["registered_powders"] = [{"colorpowder_id": "C2"}, {"colorpowder_id": "c2"}]
+    app.number_input(key="ini_qty").set_value(5.0)
+    for entered, expected_message in (("MISSING", "找不到色粉編號"), ("c 2", "有多筆相似")):
+        app.text_input(key="ini_color").set_value(entered)
+        next(button for button in app.button if button.label == "💾 儲存初始庫存").click().run()
+        assert not app.exception
+        assert expected_message in app.error[0].value
+        assert app.text_input(key="ini_color").value == entered
+        assert app.number_input(key="ini_qty").value == 5.0
+        assert "initial_stock_write" not in app.session_state
+
+    app.text_input(key="ini_color").set_value("c2")
+    next(button for button in app.button if button.label == "💾 儲存初始庫存").click().run()
+    assert app.session_state["initial_stock_write"][2]["色粉編號"] == "c2"
+
+
+def test_initial_stock_reports_repository_rejection_without_crashing():
+    app = inventory_app().run()
+    app.session_state["registered_powders"] = [{"colorpowder_id": "C2"}]
+    app.session_state["inventory_save_rejected"] = True
+    app.text_input(key="ini_color").set_value("c2")
+    app.number_input(key="ini_qty").set_value(3.0)
+    next(button for button in app.button if button.label == "💾 儲存初始庫存").click().run()
+
+    assert not app.exception
+    assert "庫存資料已變更" in app.error[0].value
+    assert "initial_stock_write" not in app.session_state
 
 
 def test_inventory_only_renders_and_loads_the_selected_view():
