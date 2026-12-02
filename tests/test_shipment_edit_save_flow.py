@@ -266,6 +266,65 @@ def test_editing_skips_query_results_even_after_cache_expiry(tmp_path, monkeypat
     assert get_shipment(config, saved["id"])["notes"] == "Third edit"
 
 
+def test_shipment_search_submits_without_second_rerun_and_retains_draft(tmp_path, monkeypatch):
+    import utils.shipment_ui as ui
+
+    _, saved, app = _editing_app(tmp_path)
+    search_form = next(form.proto.form for form in app.get("form") if form.proto.form.form_id == "shipment_search")
+    assert search_form.enter_to_submit
+    app.button(key="shipment_edit").click().run()
+    next(w for w in app.text_area if w.label == "備註").set_value("未存草稿").run()
+
+    def unexpected_rerun():
+        raise AssertionError("Search must render results in its current run")
+
+    monkeypatch.setattr(ui, "_rerun_shipment", unexpected_rerun)
+    next(w for w in app.text_input if w.label == "出貨單號 / 客戶 / 貨品編號").set_value(" 001 ")
+    next(w for w in app.button if w.label == "查詢").click().run()
+
+    assert not app.exception and not app.error
+    assert app.session_state["shipment_query"] == "001"
+    assert app.session_state["shipment_selected"] == saved["id"]
+    assert app.session_state["shipment_suspended_drafts"][0]["notes"] == "未存草稿"
+    assert any("查詢結果 · 1 筆" == row.label for row in app.expander)
+
+
+def test_shipment_large_search_pages_and_keeps_form_available_on_read_error(tmp_path, monkeypatch):
+    import utils.shipment_ui as ui
+
+    config, saved, app = _editing_app(tmp_path)
+    real_rows = ui.list_shipments(config, summary=True)
+    rows = [real_rows[0]] + [
+        dict(real_rows[0], id=f"extra-{index}", shipment_number=f"XR-{index:03d}")
+        for index in range(ui.SHIPMENT_RESULT_PAGE_SIZE)
+    ]
+    monkeypatch.setattr(ui, "list_shipments", lambda *args, **kwargs: rows)
+    next(w for w in app.text_input if w.label == "出貨單號 / 客戶 / 貨品編號").set_value("Customer")
+    next(w for w in app.button if w.label == "查詢").click().run()
+    assert not app.exception
+    assert len(app.dataframe[0].value) == ui.SHIPMENT_RESULT_PAGE_SIZE
+
+    app.button(key="shipment_result_page_next_page").click().run()
+    assert not app.exception
+    assert len(app.dataframe[0].value) == 1
+    assert app.session_state["shipment_selected"] == saved["id"]
+
+    def offline(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(ui, "list_shipments", offline)
+    next(w for w in app.button if w.label == "查詢").click().run()
+    assert not app.exception
+    assert app.session_state["shipment_result_page"] == 1
+    assert any("暫時無法讀取出貨單" in error.value for error in app.error)
+    assert any(button.label == "查詢" for button in app.button)
+
+    monkeypatch.setattr(ui, "list_shipments", lambda *args, **kwargs: real_rows)
+    next(w for w in app.button if w.label == "查詢").click().run()
+    assert not app.exception and not app.error
+    assert any("查詢結果 · 1 筆" == row.label for row in app.expander)
+
+
 def test_failed_save_consumes_request_and_retains_draft(tmp_path, monkeypatch):
     import utils.shipment_ui as ui
     config, saved, app = _editing_app(tmp_path)
