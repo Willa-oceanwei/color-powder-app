@@ -5,6 +5,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from html import escape
 import json
+from math import ceil
 from time import monotonic
 
 import pandas as pd
@@ -25,7 +26,7 @@ from .shipment_codes import display_code_options, printed_code
 from .accounting_widgets import widget_default, widget_index
 from .accounting_navigation import is_accounting_action
 from .customer_display import CustomerDisplay
-from .list_ui import render_selection_table
+from .list_ui import render_compact_pagination, render_selection_table
 from .customer_repository import (
     CONTACT_FIELDS, CustomerError, CustomerNotFound, customer_display_name, get_customer, list_customers,
 )
@@ -37,6 +38,7 @@ from .shipment_repository import (
 
 COLUMNS = {"code": "貨品編號", "name": "品名", "quantity": "數量", "unit": "單位",
            "price": "單價", "amount": "金額", "tax_exempt": "免稅", "order_number": "採購單號", "notes": "附註說明", "display_code": "顯示編號"}
+SHIPMENT_RESULT_PAGE_SIZE = 100
 
 # Scope overrides to this page, including the existing ERP's global CSS.
 COMPACT_STYLE = """
@@ -778,10 +780,12 @@ def render_shipment_management(config, *, start_new_on_entry=False):
             st.session_state.pop("shipment_saved_view", None)
             st.session_state.pop("shipment_purchase_history_result", None)
             st.session_state.pop("shipment_search_print_snapshot", None)
-            _rerun_shipment()
-        with st.form("shipment_search"):
+        with st.form("shipment_search", enter_to_submit=True):
             search = st.columns([3, 1])
-            query = search[0].text_input("出貨單號 / 客戶 / 貨品編號", value=st.session_state.get("shipment_query", ""))
+            query = search[0].text_input(
+                "出貨單號 / 客戶 / 貨品編號", value=st.session_state.get("shipment_query", ""),
+                placeholder="輸入關鍵字後按 Enter 查詢",
+            )
             include_void = search[1].toggle("包含作廢單", value=st.session_state.get("shipment_include_void", False))
             ranges = st.columns(4)
             customer_start = ranges[0].text_input("起始客戶編號", value=st.session_state.get("shipment_customer_start", "")).strip()
@@ -794,17 +798,18 @@ def render_shipment_management(config, *, start_new_on_entry=False):
                 elif customer_start and customer_end and customer_start > customer_end:
                     st.error("起始客戶編號不可大於結束編號")
                 else:
-                    st.session_state.update(shipment_query=query, shipment_start=start, shipment_end=end,
+                    st.session_state.update(shipment_query=query.strip(), shipment_start=start, shipment_end=end,
                                             shipment_include_void=include_void, shipment_customer_start=customer_start,
-                                            shipment_customer_end=customer_end,
+                                            shipment_customer_end=customer_end, shipment_result_page=1,
                                             shipment_search_epoch=st.session_state.get("shipment_search_epoch", 0) + 1)
                     st.session_state.pop("shipment_selected", None)
                     st.session_state.pop("shipment_saved_view", None)
+                    st.session_state.pop("shipment_saved_nav_direction", None)
                     st.session_state.pop("shipment_search_print_snapshot", None)
                     clear_reads(st.session_state)
                     if editing:
                         _suspend_for_search()
-                    _rerun_shipment()
+                        draft, editing = None, False
     suspended = st.session_state.get("shipment_suspended_drafts", [])
     if suspended:
         resume = st.columns([3, 1])
@@ -831,28 +836,42 @@ def render_shipment_management(config, *, start_new_on_entry=False):
     elif showing_saved:
         records = [saved_document]
     else:
-        records = cached_read(config, st.session_state, record_key, lambda: list_shipments(
-            config, query=st.session_state.get("shipment_query", ""),
-            start=st.session_state.get("shipment_start"), end=st.session_state.get("shipment_end"),
-            include_void=st.session_state.get("shipment_include_void", False),
-            customer_start=st.session_state.get("shipment_customer_start", ""),
-            customer_end=st.session_state.get("shipment_customer_end", ""), summary=True, newest_first=search_active))
+        try:
+            with st.spinner("正在查詢出貨單…", show_time=False):
+                records = cached_read(config, st.session_state, record_key, lambda: list_shipments(
+                    config, query=st.session_state.get("shipment_query", ""),
+                    start=st.session_state.get("shipment_start"), end=st.session_state.get("shipment_end"),
+                    include_void=st.session_state.get("shipment_include_void", False),
+                    customer_start=st.session_state.get("shipment_customer_start", ""),
+                    customer_end=st.session_state.get("shipment_customer_end", ""), summary=True, newest_first=search_active))
+        except Exception:
+            st.error("暫時無法讀取出貨單。請按「查詢」或「重讀資料」再試一次。")
+            return
     if search_active:
         with st.expander("查詢結果（編輯中暫停更新）" if editing else f"查詢結果 · {len(records)} 筆", expanded=True):
             if editing:
                 st.caption("草稿已保留；儲存或取消後可開啟查詢結果。")
             elif records:
+                page_records = records
+                if len(records) > SHIPMENT_RESULT_PAGE_SIZE:
+                    render_compact_pagination(
+                        "shipment_result_page", ceil(len(records) / SHIPMENT_RESULT_PAGE_SIZE), len(records),
+                        page_size=SHIPMENT_RESULT_PAGE_SIZE,
+                    )
+                    offset = (st.session_state["shipment_result_page"] - 1) * SHIPMENT_RESULT_PAGE_SIZE
+                    page_records = records[offset:offset + SHIPMENT_RESULT_PAGE_SIZE]
                 display = CustomerDisplay(config)
                 result = pd.DataFrame([{"出貨日期": r["shipment_date"], "出貨單號": r["shipment_number"],
                           "客戶編號": r["customer_id"], "客戶名稱": display.name(r["customer_name"], r["customer_id"]), "總計（未稅）": int(r["net_amount"]),
                           "狀態": "作廢" if r["status"] == "void" else "有效",
-                          "收款註記": "已付清" if r.get("paid_in_full") else ""} for r in records])
+                          "收款註記": "已付清" if r.get("paid_in_full") else ""} for r in page_records])
                 if len(records) == 1:
                     st.table(result)
                     chosen = records[0]
                 else:
-                    chosen = render_selection_table(result, records, key="shipment_results_" + str(st.session_state["shipment_search_epoch"]),
-                                                    id_field="id", height=min(400, 38 * (len(records) + 1)))
+                    chosen = render_selection_table(result, page_records, key="shipment_results_" + str(st.session_state["shipment_search_epoch"]),
+                                                     id_field="id", height=min(400, 38 * (len(page_records) + 1)),
+                                                     auto_single=False)
                 if chosen is not None:
                     event = (st.session_state["shipment_search_epoch"], chosen["id"])
                     if event != st.session_state.get("shipment_result_event"):
@@ -872,12 +891,15 @@ def render_shipment_management(config, *, start_new_on_entry=False):
     if exact_match and not showing_saved:
         # A full number locates a document; it must not limit sequential browsing.
         navigation_key = ("number-navigation", *record_filters[1:])
-        navigation_records = cached_read(config, st.session_state, navigation_key, lambda: sorted(
-            list_shipments(config, start=st.session_state.get("shipment_start"), end=st.session_state.get("shipment_end"),
-                           include_void=st.session_state.get("shipment_include_void", False),
-                           customer_start=st.session_state.get("shipment_customer_start", ""),
-                           customer_end=st.session_state.get("shipment_customer_end", ""), summary=True),
-            key=lambda row: (row["shipment_number"], row["id"])))
+        try:
+            navigation_records = cached_read(config, st.session_state, navigation_key, lambda: sorted(
+                list_shipments(config, start=st.session_state.get("shipment_start"), end=st.session_state.get("shipment_end"),
+                               include_void=st.session_state.get("shipment_include_void", False),
+                               customer_start=st.session_state.get("shipment_customer_start", ""),
+                               customer_end=st.session_state.get("shipment_customer_end", ""), summary=True),
+                key=lambda row: (row["shipment_number"], row["id"])))
+        except Exception:
+            st.warning("暫時無法讀取前後單據，仍可查看本次查詢結果。")
     ids = [row["id"] for row in navigation_records]
     selected = st.session_state.get("shipment_selected")
     if selected not in ids and exact_match:
@@ -893,7 +915,11 @@ def render_shipment_management(config, *, start_new_on_entry=False):
     elif showing_saved:
         document = deepcopy(saved_document)
     else:
-        document = read(("document", ids[index]), lambda: get_shipment(config, ids[index])) if ids else None
+        try:
+            document = read(("document", ids[index]), lambda: get_shipment(config, ids[index])) if ids else None
+        except Exception:
+            st.error("暫時無法讀取出貨單明細。請選取其他單據或重新查詢。")
+            return
     if not editing and document:
         st.session_state.shipment_selected = document["id"]
         note_error = st.session_state.get("shipment_notes_error")
