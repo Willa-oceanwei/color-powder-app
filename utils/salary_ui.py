@@ -34,6 +34,49 @@ SALARY_TAB_LABELS = (
 )
 
 
+MONTHLY_SALARY_STYLE = """
+<style>
+.st-key-salary_monthly_layout {
+    max-width:72rem;
+}
+.st-key-salary_monthly_layout [data-testid="stExpander"] details {
+    border-radius:8px;
+}
+.st-key-salary_monthly_layout [data-testid="stExpander"] summary {
+    background:var(--secondary-background-color, transparent);
+    min-height:2.5rem;
+}
+.st-key-salary_monthly_layout [data-testid="stTabs"] [role="tablist"] {
+    gap:.5rem;
+}
+.st-key-salary_monthly_layout [data-testid="stTabs"] [role="tab"] {
+    min-height:2rem;
+    padding-block:.25rem;
+}
+.st-key-salary_monthly_layout [data-testid="stCaptionContainer"] {
+    margin-block:0!important;
+}
+.st-key-salary_monthly_layout [data-testid="stCaptionContainer"] p {
+    margin:0!important;
+    line-height:1.5;
+}
+.st-key-salary_monthly_layout [data-testid="stMetricValue"] {
+    font-size:clamp(1.25rem, 2.5vw, 1.75rem);
+    font-variant-numeric:tabular-nums;
+    line-height:1.3;
+}
+.st-key-salary_monthly_layout [data-testid="stForm"] {
+    border-radius:8px;
+}
+body:has(.st-key-salary_monthly_layout [data-testid="stSelectbox"]:focus-within)
+    [data-baseweb="popover"] [role="listbox"] {
+    max-height:min(15rem, 42vh)!important;
+    overflow-y:auto!important;
+}
+</style>
+"""
+
+
 def _render_salary_tab_persistence():
     """Keep the selected salary tab active across Streamlit reruns."""
     components.html(
@@ -463,13 +506,11 @@ def _monthly_tab(config, employees=None, rules=None):
         "薪資歸屬年份", available_years, index=available_years.index(default_year), key="salary_year"
     )
     month = mcol.selectbox(
-        "薪資歸屬月份", range(1, 13), index=default_month - 1, key="salary_month"
+        "薪資歸屬月份", range(1, 13), index=default_month - 1, key="salary_month",
+        help="請選薪資歸屬月份，與操作日或發薪日無關。例如 9 月處理 8 月薪資，請選 8 月。",
     )
     period = f"{year:04d}-{month:02d}"
-    st.caption(
-        f"目前編製的是 **{period} 薪資**。月份代表薪資歸屬月份，不是實際操作或發薪月份；"
-        "例如 9 月處理 8 月薪資，請選 8 月。"
-    )
+    st.caption(f"目前編製 **{period} 薪資**")
     # Initialize this unconditionally. Streamlit reruns with an existing period
     # still need these values; defining context only in the reload branch caused
     # the monthly page to fail before the tab bar could finish rendering.
@@ -530,12 +571,11 @@ def _monthly_tab(config, employees=None, rules=None):
         )["name"]
         status_label = "已結算" if block.get("status") == "settled" else "草稿"
         with st.expander(
-            f"👤 {employee_label}｜薪資歸屬 {period}｜{status_label}",
+            f"{employee_label}｜{status_label}",
             expanded=False,
         ):
             current_id = block.get("employee_id")
-            top, remove = st.columns([5, 1])
-            top.markdown(f"**薪資人員：{employee_label}**")
+            _, remove = st.columns([5, 2])
             if remove.button("－ 移除此人員", key=f"sal_remove_{period}_{index}"):
                 removed_block = blocks.pop(index)
                 if removed_block.get("salary_id") and removed_block.get("status") != "settled":
@@ -549,15 +589,13 @@ def _monthly_tab(config, employees=None, rules=None):
                 labels = [("base_salary_snapshot","底薪"),("attendance_bonus_snapshot","全勤"),("cooling_allowance_snapshot","涼水"),("allowance_snapshot","固定津貼"),("position_allowance_snapshot","職務津貼"),("insurance_snapshot","勞健保")]
                 cols = st.columns(3)
                 for pos, (field, label) in enumerate(labels): block[field] = cols[pos % 3].number_input(label, min_value=0, value=int(block.get(field, 0)), key=f"{field}_{period}_{index}")
-                st.caption("這裡只放固定薪資欄位；請假、特休與加扣項已分到其他分頁。")
             with leave_tab:
                 cols = st.columns(2)
                 for pos, (field, label) in enumerate((("leave_days","請假日數"),("leave_hours","請假時數"))):
                     block[field] = cols[pos].number_input(label, min_value=0.0, value=float(block.get(field, 0)), key=f"{field}_{period}_{index}")
                 st.markdown("##### 特休日期明細")
                 records = block.setdefault("annual_leave_records", [])
-                st.caption("編輯後會立即重新計算下方特休數字；完成後請按「儲存特休明細」寫入草稿。")
-                st.info("日期輸入方式：`08/07`、`0807` 或 `2026-08-07`；日期也可以留空白。")
+                st.caption("編輯後即時計算。按「儲存特休明細」寫入草稿。")
                 edited_records = st.data_editor(
                     _annual_leave_editor_rows(records),
                     key=_annual_leave_editor_key(period, index, block.get("employee_id")),
@@ -567,7 +605,7 @@ def _monthly_tab(config, employees=None, rules=None):
                     column_config={
                         "日期（可留空）": st.column_config.TextColumn(
                             "日期（可留空）",
-                            help="可直接輸入 08/07、0807 或 2026-08-07，不限制只能選薪資月份。",
+                            help="可留空，或輸入 08/07、0807、2026-08-07。不限於薪資月份。",
                         ),
                         "日數": st.column_config.NumberColumn(
                             "日數", min_value=0.0, step=0.0001, format="%.15g",
@@ -650,7 +688,7 @@ def _monthly_tab(config, employees=None, rules=None):
                 st.session_state.setdefault(manual_note_key, block.get("manual_note", ""))
                 with st.form(f"salary_adjustments_{adjustment_key}", enter_to_submit=False):
                     st.markdown("##### 當月彈性項目")
-                    st.caption("勾選要使用的項目，填完可直接儲存此人草稿，或先套用後查看薪資預覽。")
+                    st.caption("勾選需要的項目，再套用或儲存草稿。")
                     for kind, title in _MONTHLY_ADJUSTMENT_TYPES:
                         item = next((item for item in block["adjustments"] if item["type"] == kind), None)
                         enabled_key = f"{kind}_enabled_{adjustment_key}"
@@ -659,22 +697,24 @@ def _monthly_tab(config, employees=None, rules=None):
                         st.session_state.setdefault(enabled_key, item is not None)
                         st.session_state.setdefault(amount_key, int((item or {}).get("amount", 0)))
                         st.session_state.setdefault(note_key, (item or {}).get("note") or "")
-                        st.toggle(f"啟用{title}", key=enabled_key)
-                        amount_col, note_col = st.columns([1, 2])
+                        toggle_col, amount_col, note_col = st.columns([1.2, 1, 2], vertical_alignment="bottom")
+                        toggle_col.toggle(f"啟用{title}", key=enabled_key)
                         amount_col.number_input(f"{title}金額", min_value=0, step=1, key=amount_key)
                         note_col.text_input(f"{title}說明", key=note_key)
-                    st.text_area("人工備註", key=manual_note_key)
-                    st.text_area(
+                    manual_col, generated_col = st.columns(2)
+                    manual_col.text_area("人工備註", key=manual_note_key)
+                    generated_col.text_area(
                         "自動生成備註", key=system_note_key,
                         placeholder="本月目前沒有自動生成的備註內容。",
                         help="套用後會更新未手動修改的自動備註。",
                     )
-                    st.form_submit_button(
+                    apply_col, save_col = st.columns(2)
+                    apply_col.form_submit_button(
                         "套用加扣／備註", type="primary",
                         on_click=_apply_monthly_adjustments,
                         args=(st.session_state, block, adjustment_key),
                     )
-                    if st.form_submit_button(
+                    if save_col.form_submit_button(
                         "套用並儲存此人草稿",
                         disabled=block.get("status") == "settled",
                         on_click=_apply_monthly_adjustments,
@@ -691,7 +731,7 @@ def _monthly_tab(config, employees=None, rules=None):
             if block["manual_note"].strip():
                 st.caption(f"人工備註預覽：{block['manual_note'].strip()}")
             if block.get("status") != "settled":
-                st.caption("修改完成後請按下方「儲存草稿」；特休明細套用時仍會立即儲存。")
+                st.caption("一般修改請按「儲存草稿」。特休明細另行儲存。")
             total_col, state_col = st.columns([2, 1])
             total_col.metric("本月薪資總計", f"{block['final_salary']:,} 元")
             state_col.metric("目前狀態", status_label)
@@ -702,7 +742,7 @@ def _monthly_tab(config, employees=None, rules=None):
         if previous_extras.get("created_at") else monthly_extras.get("previous_value", 0)
     )
     with st.expander("每月附加數值區"):
-        st.caption("上月會優先承接前一個月的餘額；若年中首次使用或前月尚無資料，也可直接填寫。")
+        st.caption("上月餘額優先沿用前月，首次使用或前月無資料時可手填。")
         employee_values = {}
         extra_columns = st.columns(3)
         for position, employee in enumerate(employees):
@@ -793,7 +833,7 @@ def _monthly_tab(config, employees=None, rules=None):
         c3.button("草稿預覽（Excel）", disabled=True, help="請先新增薪資人員。")
 
     with st.expander("搬移本月草稿到其他歸屬月份"):
-        st.caption("一次搬移目前月份的全部草稿；已結算薪資不會搬移，內容與特休明細都會保留。")
+        st.caption("搬移本月全部草稿，保留內容與特休明細。已結算薪資不搬移。")
         target_year_col, target_month_col = st.columns(2)
         suggested_year, suggested_month = default_salary_period(date(year, month, 1))
         target_years = list(range(now.year - 10, now.year + 3))
@@ -1007,7 +1047,8 @@ def render_salary_management(config):
     employee_tab, monthly_tab, history_tab, rules_tab = st.tabs(SALARY_TAB_LABELS)
     with employee_tab:
         _employee_tab(config, all_employees)
-    with monthly_tab:
+    with monthly_tab, st.container(key="salary_monthly_layout"):
+        st.html(MONTHLY_SALARY_STYLE)
         _monthly_tab(config, active_employees, rules)
     with history_tab:
         _history_tab(config, all_employees)
