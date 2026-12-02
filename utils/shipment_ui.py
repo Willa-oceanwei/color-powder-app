@@ -731,48 +731,10 @@ def _editor_rebase_needed(raw_items, completed_items):
     return False
 
 
-@st.fragment
-@shipment_timing("shipment_render")
 def render_shipment_management(config, *, start_new_on_entry=False):
-    draft = st.session_state.get("shipment_draft")
-    save_attempted = bool(draft is not None and st.session_state.get("shipment_pending_save") and
-                          _save_before_render(config, draft, f"shipment_{st.session_state.get('shipment_epoch', 0)}_"))
-    for key, preference in (("shipment_print_preview", "shipment_preview_preference"), ("shipment_hide_prices", "shipment_hide_preference")):
-        if preference in st.session_state:
-            st.session_state[key] = st.session_state[preference]
-    if start_new_on_entry and not st.session_state.get("shipment_entry_ready"):
-        st.session_state.shipment_entry_ready = True
-        if "shipment_draft" not in st.session_state:
-            _begin(_new_shipment(), rerun=False)
+    # Submit on the app run. A search switches from the draft editor to a
+    # different document and its nested print fragments in one update.
     st.html(COMPACT_STYLE)
-    notice = st.session_state.pop("shipment_notice", "")
-    if notice:
-        st.toast(notice, icon="✅" if "已儲存" in notice or "已取消" in notice else "ℹ️")
-    # Fill this slot after validation so feedback stays above the toolbar.
-    action_feedback = st.empty()
-    price_confirmation = st.empty()
-    action_error = st.session_state.pop("shipment_action_error", "")
-    if action_error:
-        action_feedback.error(action_error)
-    draft = st.session_state.get("shipment_draft")
-    editing = draft is not None
-    if editing:
-        draft_prefix = f"shipment_{st.session_state.get('shipment_epoch', 0)}_"
-        # Early search reruns must not clean up editor widgets not rendered yet.
-        for key in list(st.session_state):
-            if key.startswith(draft_prefix) and not key.startswith(draft_prefix + "items") and not is_accounting_action(key):
-                st.session_state[key] = st.session_state[key]
-    def read(key, loader):
-        if not editing:
-            return cached_read(config, st.session_state, key, loader)
-        cache = st.session_state.setdefault("shipment_read_cache", {})
-        cache_key = (repr(config), key)
-        if cache_key not in cache:
-            # New editing snapshots must see current customer details and prices.
-            cache[cache_key] = (timed_read(key, loader) if edit_read_is_fresh(key)
-                                else cached_read(config, st.session_state, key, loader, ttl=60))
-        return cache[cache_key]
-
     with st.expander("查詢", expanded=False):
         if st.button("重讀資料", key="shipment_reload_data"):
             clear_reads(st.session_state)
@@ -807,9 +769,52 @@ def render_shipment_management(config, *, start_new_on_entry=False):
                     st.session_state.pop("shipment_saved_nav_direction", None)
                     st.session_state.pop("shipment_search_print_snapshot", None)
                     clear_reads(st.session_state)
-                    if editing:
+                    if "shipment_draft" in st.session_state:
                         _suspend_for_search()
-                        draft, editing = None, False
+    _render_shipment_workspace(config, start_new_on_entry=start_new_on_entry)
+
+
+@st.fragment
+@shipment_timing("shipment_render")
+def _render_shipment_workspace(config, *, start_new_on_entry=False):
+    draft = st.session_state.get("shipment_draft")
+    save_attempted = bool(draft is not None and st.session_state.get("shipment_pending_save") and
+                          _save_before_render(config, draft, f"shipment_{st.session_state.get('shipment_epoch', 0)}_"))
+    for key, preference in (("shipment_print_preview", "shipment_preview_preference"), ("shipment_hide_prices", "shipment_hide_preference")):
+        if preference in st.session_state:
+            st.session_state[key] = st.session_state[preference]
+    if start_new_on_entry and not st.session_state.get("shipment_entry_ready"):
+        st.session_state.shipment_entry_ready = True
+        if "shipment_draft" not in st.session_state:
+            _begin(_new_shipment(), rerun=False)
+    notice = st.session_state.pop("shipment_notice", "")
+    if notice:
+        st.toast(notice, icon="✅" if "已儲存" in notice or "已取消" in notice else "ℹ️")
+    # Fill this slot after validation so feedback stays above the toolbar.
+    action_feedback = st.empty()
+    price_confirmation = st.empty()
+    action_error = st.session_state.pop("shipment_action_error", "")
+    if action_error:
+        action_feedback.error(action_error)
+    draft = st.session_state.get("shipment_draft")
+    editing = draft is not None
+    if editing:
+        draft_prefix = f"shipment_{st.session_state.get('shipment_epoch', 0)}_"
+        # Keep draft widget values through interrupted renders.
+        for key in list(st.session_state):
+            if key.startswith(draft_prefix) and not key.startswith(draft_prefix + "items") and not is_accounting_action(key):
+                st.session_state[key] = st.session_state[key]
+    def read(key, loader):
+        if not editing:
+            return cached_read(config, st.session_state, key, loader)
+        cache = st.session_state.setdefault("shipment_read_cache", {})
+        cache_key = (repr(config), key)
+        if cache_key not in cache:
+            # New editing snapshots must see current customer details and prices.
+            cache[cache_key] = (timed_read(key, loader) if edit_read_is_fresh(key)
+                                else cached_read(config, st.session_state, key, loader, ttl=60))
+        return cache[cache_key]
+
     suspended = st.session_state.get("shipment_suspended_drafts", [])
     if suspended:
         resume = st.columns([3, 1])
