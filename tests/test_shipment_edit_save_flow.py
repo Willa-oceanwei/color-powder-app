@@ -269,6 +269,14 @@ def test_editing_skips_query_results_even_after_cache_expiry(tmp_path, monkeypat
 def test_shipment_search_submits_without_second_rerun_and_retains_draft(tmp_path, monkeypatch):
     import utils.shipment_ui as ui
 
+    original_form = ui.st.form
+
+    def form_on_app_run(key, *args, **kwargs):
+        if key == "shipment_search":
+            assert not ui.get_script_run_ctx().current_fragment_id
+        return original_form(key, *args, **kwargs)
+
+    monkeypatch.setattr(ui.st, "form", form_on_app_run)
     _, saved, app = _editing_app(tmp_path)
     search_form = next(form.proto.form for form in app.get("form") if form.proto.form.form_id == "shipment_search")
     assert search_form.enter_to_submit
