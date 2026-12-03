@@ -11608,6 +11608,7 @@ elif menu == "庫存區":
             """,
             unsafe_allow_html=True,
         )
+        st.info("試行中・待驗證（先試行一個月）。盤點結果僅供核對，不會回寫或調整正式庫存。")
         AUDIT_NORMAL_LIMIT_KG = 0.5
         AUDIT_WARNING_LIMIT_KG = 2.0
         audit_record_path = Path("inventory_audit.csv")
