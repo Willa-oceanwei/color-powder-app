@@ -1,4 +1,4 @@
-"""On-demand customer purchase history without rerunning the shipment editor."""
+"""On-demand customer purchase history for the shipment workspace."""
 
 import pandas as pd
 import streamlit as st
@@ -12,9 +12,8 @@ def render_purchase_history(config, customer_id, customer_name):
         _render_history_contents(config, customer_id, customer_name)
 
 
-@st.fragment
 def _render_history_contents(config, customer_id, customer_name):
-    # Keep fragment updates inside their own block, separate from the popover portal.
+    # Use the workspace's rerun so a preview toggle cannot register this form twice.
     with st.container():
         if not customer_id:
             st.caption("請先選擇出貨單客戶")
