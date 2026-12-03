@@ -18,8 +18,11 @@ def include_data_editor_browser_state(monkeypatch):
     def run(app, widget_state=None, *args, **kwargs):
         if widget_state is not None:
             state = app.session_state._state
+            explicit_ids = {widget.id for widget in widget_state.widgets}
             for table in app.dataframe:
                 widget_id = table.proto.id
+                if widget_id in explicit_ids:
+                    continue
                 metadata = state._new_widget_state.widget_metadata.get(widget_id)
                 if metadata is None or not isinstance(getattr(metadata.deserializer, '__self__', None), DataEditorSerde):
                     continue

@@ -26,14 +26,14 @@ from .shipment_codes import display_code_options, printed_code
 from .accounting_widgets import widget_default, widget_index
 from .accounting_navigation import is_accounting_action
 from .customer_display import CustomerDisplay
-from .list_ui import render_compact_pagination, render_selection_table
+from .list_ui import render_compact_pagination, selection_key
 from .customer_repository import (
     CONTACT_FIELDS, CustomerError, CustomerNotFound, customer_display_name, get_customer, list_customers,
 )
 from .shipment_repository import (
     TAX_MODES, ShipmentError, blank_shipment, calculate, copy_shipment, get_shipment,
     list_shipments, printable_shipment, save_shipment, void_shipment, update_shipment_item_notes, update_shipment_notes,
-    is_blank_price, recent_shipment_price, shipment_price_history,
+    is_blank_price, recent_shipment_price, shipment_price_history, update_shipment_signed_returned,
 )
 
 COLUMNS = {"code": "貨品編號", "name": "品名", "quantity": "數量", "unit": "單位",
@@ -568,6 +568,45 @@ def _save_item_notes(config, document, key):
         _finish("附註說明已儲存", rerun=False)
 
 
+def _save_signed_returned(config, document, signed_returned):
+    try:
+        version = _note_write_version(config, document)
+        saved_version = update_shipment_signed_returned(config, document["id"], version, signed_returned)
+    except ShipmentError as error:
+        st.session_state.shipment_action_error = "簽回狀態未儲存：" + str(error)
+    except Exception:
+        st.session_state.shipment_action_error = "簽回狀態未儲存，請確認資料庫連線後再試一次。"
+    else:
+        _remember_note_write(config, document, version, saved_version)
+        st.session_state.shipment_notice = "已儲存簽回標記" if signed_returned else "已取消簽回標記"
+    clear_reads(st.session_state, keep_catalog=True)
+    st.session_state.pop("shipment_saved_view", None)
+    st.session_state.pop("shipment_cancel_view", None)
+
+
+def _signed_return_button(config, document, key):
+    if document["status"] == "void":
+        return
+    signed = bool(document.get("signed_returned"))
+    st.button("取消簽回標記" if signed else "標記已簽回", key=key,
+              on_click=_save_signed_returned, args=(config, document, not signed))
+
+
+def _update_shipment_results(config, records, key):
+    changes = st.session_state[key]["edited_rows"]
+    for index, row in changes.items():
+        document = records[int(index)]
+        if "查看" in row:
+            if row["查看"]:
+                st.session_state.shipment_result_checked_id = document["id"]
+            elif st.session_state.get("shipment_result_checked_id") == document["id"]:
+                st.session_state.pop("shipment_result_checked_id")
+        if "已簽回" in row and bool(row["已簽回"]) != bool(document.get("signed_returned")):
+            _save_signed_returned(config, document, bool(row["已簽回"]))
+    # Rebuild from committed values even when a write was rejected.
+    st.session_state.shipment_result_revision = st.session_state.get("shipment_result_revision", 0) + 1
+
+
 def _remember_print_settings(key):
     preference = "shipment_preview_preference" if key == "shipment_print_preview" else "shipment_hide_preference"
     st.session_state[preference] = st.session_state.get(key, False)
@@ -743,12 +782,15 @@ def render_shipment_management(config, *, start_new_on_entry=False):
             st.session_state.pop("shipment_purchase_history_result", None)
             st.session_state.pop("shipment_search_print_snapshot", None)
         with st.form("shipment_search", enter_to_submit=True):
-            search = st.columns([3, 1])
+            search = st.columns([3, 1, 1])
             query = search[0].text_input(
                 "出貨單號 / 客戶 / 貨品編號", value=st.session_state.get("shipment_query", ""),
                 placeholder="輸入關鍵字後按 Enter 查詢",
             )
-            include_void = search[1].toggle("包含作廢單", value=st.session_state.get("shipment_include_void", False))
+            signed_options = ("全部", "未簽回", "已簽回")
+            signed_filter = search[1].selectbox("簽回狀態", signed_options,
+                                               index=signed_options.index(st.session_state.get("shipment_signed_filter", "全部")))
+            include_void = search[2].toggle("包含作廢單", value=st.session_state.get("shipment_include_void", False))
             ranges = st.columns(4)
             customer_start = ranges[0].text_input("起始客戶編號", value=st.session_state.get("shipment_customer_start", "")).strip()
             customer_end = ranges[1].text_input("結束客戶編號", value=st.session_state.get("shipment_customer_end", "")).strip()
@@ -763,8 +805,10 @@ def render_shipment_management(config, *, start_new_on_entry=False):
                     st.session_state.update(shipment_query=query.strip(), shipment_start=start, shipment_end=end,
                                             shipment_include_void=include_void, shipment_customer_start=customer_start,
                                             shipment_customer_end=customer_end, shipment_result_page=1,
+                                            shipment_signed_filter=signed_filter,
                                             shipment_search_epoch=st.session_state.get("shipment_search_epoch", 0) + 1)
                     st.session_state.pop("shipment_selected", None)
+                    st.session_state.pop("shipment_result_checked_id", None)
                     st.session_state.pop("shipment_saved_view", None)
                     st.session_state.pop("shipment_saved_nav_direction", None)
                     st.session_state.pop("shipment_search_print_snapshot", None)
@@ -823,8 +867,9 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
     search_active = bool(st.session_state.get("shipment_search_epoch"))
     record_filters = tuple(st.session_state.get(key) for key in (
         "shipment_query", "shipment_start", "shipment_end",
-        "shipment_include_void", "shipment_customer_start", "shipment_customer_end",
+        "shipment_include_void", "shipment_customer_start", "shipment_customer_end", "shipment_signed_filter",
     ))
+    signed_filter = {"未簽回": False, "已簽回": True}.get(st.session_state.get("shipment_signed_filter"))
     record_key = ("records", *record_filters, search_active)
     saved_view = st.session_state.get("shipment_saved_view", {})
     saved_document = saved_view.get("document") if saved_view.get("config") == repr(config) else None
@@ -848,7 +893,8 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                     start=st.session_state.get("shipment_start"), end=st.session_state.get("shipment_end"),
                     include_void=st.session_state.get("shipment_include_void", False),
                     customer_start=st.session_state.get("shipment_customer_start", ""),
-                    customer_end=st.session_state.get("shipment_customer_end", ""), summary=True, newest_first=search_active))
+                    customer_end=st.session_state.get("shipment_customer_end", ""), summary=True, newest_first=search_active,
+                    signed_returned=signed_filter))
         except Exception:
             st.error("暫時無法讀取出貨單。請按「查詢」或「重讀資料」再試一次。")
             return
@@ -869,25 +915,45 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                 result = pd.DataFrame([{"出貨日期": r["shipment_date"], "出貨單號": r["shipment_number"],
                           "客戶編號": r["customer_id"], "客戶名稱": display.name(r["customer_name"], r["customer_id"]), "總計（未稅）": int(r["net_amount"]),
                           "狀態": "作廢" if r["status"] == "void" else "有效",
-                          "收款註記": "已付清" if r.get("paid_in_full") else ""} for r in page_records])
+                          "收款註記": "已付清" if r.get("paid_in_full") else "",
+                          "已簽回": bool(r.get("signed_returned"))} for r in page_records])
                 if len(records) == 1:
+                    result["已簽回"] = result["已簽回"].map({True: "✓ 已簽回", False: ""})
                     st.table(result)
                     chosen = records[0]
                 else:
-                    chosen = render_selection_table(result, page_records, key="shipment_results_" + str(st.session_state["shipment_search_epoch"]),
-                                                     id_field="id", height=min(400, 38 * (len(page_records) + 1)),
-                                                     auto_single=False)
+                    checked_id = st.session_state.get("shipment_result_checked_id")
+                    result.insert(0, "查看", [r["id"] == checked_id for r in page_records])
+                    result.insert(1, "已簽回", result.pop("已簽回"))
+                    key = selection_key(
+                        f"shipment_results_{st.session_state['shipment_search_epoch']}_{st.session_state.get('shipment_result_revision', 0)}",
+                        [r["id"] for r in page_records],
+                    )
+                    st.data_editor(
+                        result, key=key, hide_index=True, use_container_width=True,
+                        height=min(400, 38 * (len(page_records) + 1)),
+                        disabled=[column for column in result if column not in ("查看", "已簽回")],
+                        column_config={
+                            "查看": st.column_config.CheckboxColumn(width=64, help="勾選一筆出貨單以查看或列印"),
+                            "已簽回": st.column_config.CheckboxColumn(width=84, help="勾選即儲存，取消勾選可撤回標記。作廢單不可變更。"),
+                        },
+                        on_change=_update_shipment_results, args=(config, page_records, key),
+                    )
+                    chosen = next((r for r in page_records if r["id"] == checked_id), None)
                 if chosen is not None:
                     event = (st.session_state["shipment_search_epoch"], chosen["id"])
                     if event != st.session_state.get("shipment_result_event"):
                         st.session_state.shipment_result_event = event
                         st.session_state.shipment_selected = chosen["id"]
-                    summary, actions = st.columns([3, 1.4], vertical_alignment="center")
+                    summary, signed_action, actions = st.columns([3, 1.4, 1.4], vertical_alignment="center")
                     summary.caption("已選取 · " + chosen["shipment_number"])
+                    if len(records) == 1:
+                        with signed_action:
+                            _signed_return_button(config, chosen, "shipment_single_signed_return")
                     with actions:
                         render_search_print(config, [chosen], st.session_state["shipment_search_epoch"])
                 else:
-                    st.caption("勾選表格左側的資料列，即可查看內容或列印。")
+                    st.caption("勾選「查看」可開啟單據。「已簽回」直接在列表勾選。")
             else:
                 st.info("沒有符合條件的出貨單")
     query_number = st.session_state.get("shipment_query", "").strip()
@@ -998,6 +1064,11 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                                             help="成交價依客戶、貨品與單位保存於出貨紀錄，不覆蓋共用標準售價")
     preview_slot = st.empty()
     if not editing:
+        if not search_active:
+            with print_controls[2]:
+                if document.get("signed_returned"):
+                    st.caption("✓ 已簽回")
+                _signed_return_button(config, document, "shipment_detail_signed_return")
         with print_controls[0]:
             preview_control, price_control = st.columns(2)
         with preview_control:
@@ -1506,5 +1577,6 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                                 st.error(str(error))
                             else:
                                 _finish("出貨單已作廢，歷史資料保留", invalidate_reports=True)
+
 
 

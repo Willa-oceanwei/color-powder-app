@@ -19,6 +19,9 @@ HEADER_FIELDS = ("shipment_date", "customer_id", "customer_name", "recipient_id"
                  "contact", "phone", "fax", "tax_id", "paid_in_full")
 ITEM_FIELDS = ("code", "name", "quantity", "unit", "price", "order_number", "notes")
 INVOICE_FIELDS = ("date", "number", "method", "type", "amount")
+SIGNED_RETURNED_SQL = """COALESCE(json_extract(shipment_orders.payload_json,'$.signed_returned'), EXISTS(
+    SELECT 1 FROM shipment_order_items i WHERE i.shipment_id=shipment_orders.id
+    AND TRIM(json_extract(i.payload_json,'$.notes'), char(32,9,10,13))='V'))"""
 
 
 class ShipmentError(ValueError):
@@ -221,7 +224,7 @@ def _validated(document):
 
 @cached_read
 def list_shipments(config, *, query="", start=None, end=None, include_void=False, customer_start="", customer_end="",
-                   summary=False, newest_first=False):
+                   summary=False, newest_first=False, signed_returned=None):
     if start:
         start = _valid_date(start, "起始出貨日期")
     if end:
@@ -232,8 +235,11 @@ def list_shipments(config, *, query="", start=None, end=None, include_void=False
     if customer_start and customer_end and customer_start > customer_end:
         raise ShipmentError("起始客戶編號不可大於結束編號")
     clauses, args = [], []
-    if not include_void:
+    if not include_void or signed_returned is not None:
         clauses.append("status='draft'")
+    if signed_returned is not None:
+        clauses.append(f"{SIGNED_RETURNED_SQL}=?")
+        args.append(int(signed_returned))
     if query:
         clauses.append("(shipment_number LIKE ? OR customer_id LIKE ? OR customer_name LIKE ? OR id IN "
                        "(SELECT i.shipment_id FROM shipment_order_items i WHERE json_extract(i.payload_json,'$.code') LIKE ?) "
@@ -250,6 +256,7 @@ def list_shipments(config, *, query="", start=None, end=None, include_void=False
     where = "WHERE " + " AND ".join(clauses) if clauses else ""
     fields = "id,shipment_number,shipment_date,customer_id,customer_name,net_amount,status,version" if summary else "*"
     fields += ",COALESCE(json_extract(payload_json,'$.paid_in_full'),0) AS paid_in_full"
+    fields += f",{SIGNED_RETURNED_SQL} AS signed_returned"
     order = "shipment_date DESC,shipment_number DESC,id DESC" if newest_first else "shipment_date,shipment_number,id"
     with connect_from_config(config) as conn:
         return _mappings(conn.execute(f"SELECT {fields} FROM shipment_orders {where} ORDER BY {order}", tuple(args)))
@@ -271,10 +278,18 @@ def get_shipment(config, shipment_id):
             json.loads(invoice) if invoice else blank_shipment()["invoice"])
 
 
+def _signed_returned(header, items):
+    saved = header.get("signed_returned")
+    if saved is not None:
+        return bool(saved)
+    return any(str(item.get("notes", "")).strip(" \t\n\r") == "V" for item in items)
+
+
 def _shipment_document(row, items, invoice):
     row = dict(row)
     result = json.loads(row.pop("payload_json"))
     result.setdefault("paid_in_full", False)
+    result["signed_returned"] = _signed_returned(result, items)
     result.update(row)
     result["items"] = items
     result["invoice"] = invoice
@@ -322,6 +337,7 @@ def save_shipment(config, document, *, sync_products=False, fill_missing_contact
             raise ShipmentError("已作廢出貨單不可修改")
         if existing and existing["version"] != document.get("version"):
             raise ShipmentError("單據已被其他人修改或作廢，請取消編輯後重新讀取")
+        header["signed_returned"] = _signed_returned(json.loads(existing["payload_json"]), old_items) if existing else False
         try:
             if not existing or header["customer_id"] != existing["customer_id"]:
                 require_current_customer_code(conn, header["customer_id"])
@@ -421,6 +437,18 @@ def save_shipment(config, document, *, sync_products=False, fill_missing_contact
 
 
 
+def update_shipment_signed_returned(config, shipment_id, version, signed_returned):
+    """Persist a paper delivery receipt status without editing the shipment contents."""
+    with connect_from_config(config) as conn:
+        changed = _mapping(conn.execute(
+            "UPDATE shipment_orders SET payload_json=json_set(payload_json,'$.signed_returned',?),"
+            "version=version+1 WHERE id=? AND version=? AND status='draft' RETURNING version",
+            (int(signed_returned), shipment_id, version)))
+        if not changed:
+            raise ShipmentError("單據已被其他人修改或作廢，請確認目前的簽回狀態後再試一次")
+    return changed["version"]
+
+
 def update_shipment_notes(config, shipment_id, version, notes):
     """Change only the document note and return its committed version."""
     if not isinstance(notes, str):
@@ -498,5 +526,6 @@ def void_shipment(config, shipment_id, version, reason):
 def printable_shipment(document, *, show_prices=True, orientation="landscape", feed_rotation=0, hole_margin=0, paper_stock="standard", output_mode="print"):
     from .shipment_print import render_shipment_print
     return render_shipment_print(document, show_prices=show_prices, orientation=orientation, feed_rotation=feed_rotation, hole_margin=hole_margin, paper_stock=paper_stock, output_mode=output_mode)
+
 
 
