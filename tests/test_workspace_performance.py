@@ -56,9 +56,8 @@ def queue_updates(monkeypatch, updates, *, full_app=False, merge_with=None):
                 other_key = merge_with[key]
                 other_id = runner._session_state._state._get_widget_id(other_key)
                 other = runner._session_state._state._new_widget_state.widget_metadata[other_id].fragment_id
-                assert fragment_id != other
                 ids = [other, fragment_id] if value else [fragment_id, other]
-                assert runner.request_rerun(RerunData(fragment_id_queue=ids, widget_states=states))
+                assert runner.request_rerun(RerunData(fragment_id_queue=list(dict.fromkeys(ids)), widget_states=states))
             else:
                 assert runner.request_rerun(RerunData(fragment_id=fragment_id, widget_states=states))
 
@@ -149,6 +148,36 @@ render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(confi
         assert "list_shipments" not in reads and "get_shipment" not in reads
     else:
         assert app.session_state["shipment_selected"] == saved["id"]
+
+
+@pytest.mark.parametrize("popover_key", ["shipment_purchase_history_code", "shipment_search_print_generate"])
+def test_shipment_rapid_preview_changes_keep_popovers_and_workspace_renderable(tmp_path, monkeypatch, popover_key):
+    config = DatabaseConfig(backend="sqlite", path=tmp_path / "shipment-rapid.db")
+    initialize_database(config.path)
+    create_customer(config, CustomerInput("C01", "Customer"))
+    document = dict(blank_shipment(), customer_id="C01", customer_name="Customer",
+                    items=[dict(code="P1", name="Blue", quantity="2", unit="KG", price="100")])
+    saved = save_shipment(config, document)
+    queued = queue_updates(monkeypatch, [
+        ("shipment_print_preview", True), ("shipment_print_preview", False),
+        ("shipment_print_preview", True), ("shipment_print_preview", False),
+    ], merge_with={"shipment_print_preview": popover_key})
+    root = str(Path(__file__).resolve().parents[1])
+    app = AppTest.from_string(f'''import sys
+sys.path.insert(0, {root!r})
+from pathlib import Path
+from utils.database import DatabaseConfig
+from utils.shipment_ui import render_shipment_management
+render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(config.path)!r})))
+''')
+    if popover_key == "shipment_search_print_generate":
+        app.session_state["shipment_search_epoch"] = 1
+    app.run(timeout=30)
+    assert not app.exception, [error.message for error in app.exception]
+    assert len(queued) == 4
+    assert app.session_state["shipment_selected"] == saved["id"]
+    assert app.button(key="shipment_edit").disabled is False
+    assert not app.get("iframe")
 
 
 def test_shipment_open_new_does_not_require_a_second_main_run(tmp_path):
@@ -267,4 +296,5 @@ def test_customer_fragment_reuses_directory_and_refreshes_after_save(tmp_path, m
     assert repository.get_customer(config, "C01")["short_name"] == "New name"
     assert app.selectbox(key="customer_action_id").options == ["C01 · New name · Customer"]
     assert "shipment_page_cache" not in app.session_state and "shipment_read_cache" not in app.session_state
+
 

@@ -12,8 +12,8 @@ def render_search_print(config, records, epoch):
         _contents(config, records, epoch)
 
 
-@st.fragment
 def _contents(config, records, epoch):
+    # Render on the workspace rerun so the preview uses the current result selection.
     with st.container():
         if not records:
             return
