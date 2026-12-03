@@ -11608,6 +11608,7 @@ elif menu == "庫存區":
             """,
             unsafe_allow_html=True,
         )
+        st.info("試行中・待驗證（先試行一個月）。盤點結果僅供核對，不會回寫或調整正式庫存。")
         AUDIT_NORMAL_LIMIT_KG = 0.5
         AUDIT_WARNING_LIMIT_KG = 2.0
         audit_record_path = Path("inventory_audit.csv")
@@ -11723,10 +11724,31 @@ elif menu == "庫存區":
                 return "0K"
 
             weight_text = package_pattern.sub(use_package_weight, text)
-            parsed = (
-                audit_parse_failure("有包裝件數，重量未填或與件數不符")
-                if missing_weight else parse_inventory_text(weight_text)
-            )
+            if missing_weight:
+                parsed = audit_parse_failure("有包裝件數，重量未填或與件數不符")
+            else:
+                # Each top-level term can have its own parenthetical breakdown.
+                # Keep the other terms when a subtotal is replaced by its breakdown.
+                terms, depth, start = [], 0, 0
+                if "(" in weight_text:
+                    for index, char in enumerate(weight_text):
+                        if char == "(":
+                            depth += 1
+                        elif char == ")":
+                            depth = max(0, depth - 1)
+                        elif char == "+" and depth == 0:
+                            terms.append(weight_text[start:index])
+                            start = index + 1
+                terms.append(weight_text[start:])
+                parts = [parse_inventory_text(term) for term in terms if term] or [parse_inventory_text(weight_text)]
+                parsed = next((part for part in parts if not part["ok"]), None)
+                if parsed is None:
+                    parsed = {
+                        "kg": sum(part["kg"] for part in parts),
+                        "ok": True,
+                        "說明": "+".join(part["說明"] for part in parts),
+                        "失敗原因": "",
+                    }
             parsed["件數"] = "＋".join(f"{counts[kind]}{kind}" for kind in "桶箱袋" if kind in counts)
             return parsed
 
@@ -11751,6 +11773,7 @@ elif menu == "庫存區":
                 "已分裝(流動，kg)": ["已分裝(流動，kg)", "已分裝(流動)", "已分裝", "流動", "流動kg", "已分裝kg", "零散", "零散kg", "流動庫存"],
                 "桶／箱 / 袋 (完整)": ["桶／箱 / 袋 (完整)", "桶/箱/袋(完整)", "桶／箱／袋", "完整", "完整包裝", "桶", "箱", "袋", "整桶", "整箱", "整袋"],
                 "備註": ["備註", "說明", "memo", "Memo", "Remark", "remark"],
+                "核對狀態": ["核對狀態"],
             }
             rename_map = {}
             source_columns = {header_key(col): col for col in df.columns}
@@ -11770,7 +11793,7 @@ elif menu == "庫存區":
                 for idx, target in enumerate(ordered_targets):
                     if target not in df.columns and idx < len(df.columns):
                         source_col = df.columns[idx]
-                        if source_col not in ordered_targets:
+                        if source_col not in aliases:
                             df[target] = df[source_col]
 
             for col in aliases:
@@ -11839,6 +11862,8 @@ elif menu == "庫存區":
                     pack_parsed = audit_df["桶／箱 / 袋 (完整)"].map(parse_audit_packages).apply(pd.Series).add_prefix("完整包裝")
                     audit_df = pd.concat([audit_df, split_parsed, pack_parsed], axis=1)
                     audit_df["解析成功"] = audit_df["已分裝ok"] & audit_df["完整包裝ok"]
+                    audit_df["核對狀態"] = audit_df["核對狀態"].fillna("").astype(str).str.strip()
+                    audit_df["備註"] = audit_df["備註"].fillna("").astype(str)
                     audit_df["盤點量_kg"] = (audit_df["已分裝kg"] + audit_df["完整包裝kg"]).where(audit_df["解析成功"])
                     audit_df["計算說明"] = (
                         "已分裝：" + audit_df["已分裝說明"].astype(str) +
@@ -11870,7 +11895,11 @@ elif menu == "庫存區":
                             axis=1,
                         )
                         merged_df["狀態"] = merged_df.apply(
-                            lambda r: "⚠️ 待人工確認" if not r["解析成功"] else classify_audit_status(r["差異_kg"], normal_limit_kg, warning_limit_kg),
+                            lambda r: (
+                                "⚠️ 待人工確認" if not r["解析成功"]
+                                else "⚠️ 來源待確認" if r["核對狀態"] in {"待確認", "待人工確認"}
+                                else classify_audit_status(r["差異_kg"], normal_limit_kg, warning_limit_kg)
+                            ),
                             axis=1,
                         )
                         merged_df["已確認"] = False
@@ -11881,7 +11910,7 @@ elif menu == "庫存區":
 
                         result_cols = [
                             "已確認", "處理方式", "狀態", "儲位", "色粉編號", "是否已建檔", "系統庫存", "盤點量", "差異", "差異率",
-                            "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "完整包裝件數", "計算說明", "解析失敗原因", "期初庫存", "區間進貨", "區間用量", "系統備註", "備註",
+                            "核對狀態", "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "完整包裝件數", "計算說明", "解析失敗原因", "期初庫存", "區間進貨", "區間用量", "系統備註", "備註",
                         ]
                         result_df = merged_df[result_cols].sort_values(["狀態", "儲位", "色粉編號"]).reset_index(drop=True)
                         st.session_state["stock_audit_result"] = result_df
@@ -11956,6 +11985,7 @@ elif menu == "庫存區":
                     "已確認": st.column_config.CheckboxColumn("已確認"),
                     "處理方式": st.column_config.SelectboxColumn("處理方式", options=["", "已重盤", "現場確認", "已修正庫存"]),
                     "備註": st.column_config.TextColumn(width="large"),
+                    "核對狀態": st.column_config.TextColumn("原表核對狀態", disabled=True),
                     "計算說明": st.column_config.TextColumn(width="large"),
                     "解析失敗原因": st.column_config.TextColumn(width="large"),
                 },
@@ -11998,12 +12028,12 @@ elif menu == "庫存區":
                     use_container_width=True,
                 )
 
-            failed_df = audit_result[audit_result["狀態"].astype(str).str.contains("待人工確認", na=False)]
-            if not failed_df.empty:
+            review_df = audit_result[audit_result["狀態"].isin(["⚠️ 待人工確認", "⚠️ 來源待確認"])]
+            if not review_df.empty:
                 st.markdown("#### 待人工確認")
                 st.dataframe(
-                    customer_display.frame(failed_df.reindex(columns=[
-                        "儲位", "色粉編號", "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "完整包裝件數", "解析失敗原因",
+                    customer_display.frame(review_df.reindex(columns=[
+                        "儲位", "色粉編號", "狀態", "核對狀態", "已分裝(流動，kg)", "桶／箱 / 袋 (完整)", "完整包裝件數", "解析失敗原因", "備註",
                     ])),
                     use_container_width=True,
                     hide_index=True,
