@@ -9,7 +9,7 @@ from utils.database import DatabaseConfig, SCHEMA_VERSION, connect, initialize_d
 from utils.shipment_repository import (
     ShipmentError, blank_shipment, calculate, copy_shipment, get_shipment,
     list_shipments, printable_shipment, save_shipment, void_shipment,
-    list_shipment_recipes, recent_shipment_price,
+    list_shipment_recipes, recent_shipment_price, update_shipment_signed_returned,
 )
 
 
@@ -29,6 +29,39 @@ def document():
     result['items'] = [dict(code='69570M', name='藍', quantity='50', unit='KG', price='260', order_number='O1', notes=''),
                        dict(code='69960M', name='白', quantity='100', unit='KG', price='241', order_number='O1', notes='')]
     return result
+
+
+def test_signed_return_preserves_legacy_notes_print_and_document_identity(config):
+    source = document()
+    source["items"][1]["notes"] = "V"
+    saved = save_shipment(config, source)
+    shipment_id = saved["id"]
+    with connect(config.path) as conn:
+        conn.execute("UPDATE shipment_orders SET payload_json=json_remove(payload_json,'$.signed_returned') WHERE id=?",
+                     (shipment_id,))
+
+    legacy = get_shipment(config, shipment_id)
+    assert legacy["signed_returned"]
+    assert [row["id"] for row in list_shipments(config, summary=True, signed_returned=True)] == [shipment_id]
+    assert not list_shipments(config, signed_returned=False)
+    assert not save_shipment(config, copy_shipment(legacy))["signed_returned"]
+
+    version = update_shipment_signed_returned(config, shipment_id, legacy["version"], False)
+    with pytest.raises(ShipmentError, match="其他人修改"):
+        update_shipment_signed_returned(config, shipment_id, legacy["version"], True)
+    unsigned = get_shipment(config, shipment_id)
+    assert unsigned["version"] == version
+    assert not unsigned["signed_returned"]
+    assert unsigned["items"] == legacy["items"]
+    assert printable_shipment(unsigned) == printable_shipment(legacy)
+    saved = save_shipment(config, dict(unsigned, notes="已確認"))
+    assert not saved["signed_returned"]
+    assert not list_shipments(config, signed_returned=True)
+
+    void_shipment(config, shipment_id, saved["version"], "測試")
+    voided = get_shipment(config, shipment_id)
+    with pytest.raises(ShipmentError, match="作廢"):
+        update_shipment_signed_returned(config, shipment_id, voided["version"], True)
 
 
 def test_resave_fills_new_customer_contacts_and_respects_explicit_blanks(config):
@@ -529,3 +562,4 @@ def test_blank_price_is_not_a_zero_price_or_a_source_for_later_orders(config):
     rows = product_transactions(config, 'P1')
     assert len(rows) == 2
     assert [row['price'] for row in product_price_changes(rows)] == ['0']
+

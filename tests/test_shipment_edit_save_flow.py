@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
@@ -24,6 +25,36 @@ from utils.shipment_ui import render_shipment_management
 render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(config.path)!r})))
 """).run(timeout=30)
     return config, saved, app
+
+
+def test_signed_return_from_search_results_and_filter(tmp_path):
+    config, first, app = _editing_app(tmp_path)
+    second = save_shipment(config, dict(
+        blank_shipment(), customer_id="C01", customer_name="Customer", shipment_number="002", number_mode="manual",
+        items=first["items"],
+    ))
+    next(button for button in app.button if button.label == "查詢").click().run()
+    grid = app.dataframe[0]
+    assert list(grid.value["出貨單號"]) == ["002", "001"]
+    assert not grid.value["已簽回"].any()
+
+    widgets = app._tree.get_widget_states()
+    widgets.widgets.add(id=grid.proto.id, string_value=json.dumps({
+        "edited_rows": {1: {"已簽回": True}}, "added_rows": [], "deleted_rows": [],
+    }))
+    app._run(widgets)
+    assert not app.exception and not app.error
+    assert list(app.dataframe[0].value["已簽回"]) == [False, True]
+    assert get_shipment(config, first["id"])["signed_returned"]
+    assert not get_shipment(config, second["id"])["signed_returned"]
+
+    next(widget for widget in app.selectbox if widget.label == "簽回狀態").select("已簽回")
+    next(button for button in app.button if button.label == "查詢").click().run()
+    button = app.button(key="shipment_single_signed_return")
+    assert button.label == "取消簽回標記"
+    button.click().run()
+    assert not app.exception and not get_shipment(config, first["id"])["signed_returned"]
+    assert any("沒有符合條件的出貨單" == message.value for message in app.info)
 
 
 def test_resaving_shipment_prints_the_current_full_customer_name(tmp_path):
@@ -454,3 +485,4 @@ def test_rebased_grid_is_mounted_after_failed_save_or_export(tmp_path):
         document = get_shipment(config, saved["id"])
         assert document["items"][0]["quantity"] == "7.0"
         assert document["notes"] == "Keep notes"
+
