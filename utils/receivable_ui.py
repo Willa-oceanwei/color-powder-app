@@ -1,6 +1,6 @@
 """Compact filter form and paginated customer statement preview."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 from hashlib import sha256
@@ -30,6 +30,7 @@ from .receipt_repository import (list_receipts, save_receipt, void_receipt, outs
 from .shipment_page_data import clear_reads
 from .shipment_ui import COMPACT_STYLE
 from .accounting_export import statement_excel, statement_pdf, ranking_excel, ranking_pdf, ranking_rows
+from .accounting_widgets import widget_default, widget_index
 from .shipment_print import COMPANY
 
 
@@ -319,15 +320,24 @@ def month_receipt_period(year, month, closing_day):
     return date(year, month, 1), date(year, month, last)
 
 
-def _receipt_period_controls(prefix, amount_key):
+def _receipt_period_controls(prefix, amount_key, *, prepaid=False):
     mode = st.radio('帳款期間', ['月份', '自訂日期'], horizontal=True, key=prefix + 'period_mode',
                     on_change=_set_batch_amount, args=(amount_key, 0))
     if mode == '月份':
+        if prepaid:
+            default_period = date.today()
+            month_prefix = prefix + 'prepaid_'
+        else:
+            today = datetime.now(ZoneInfo("Asia/Taipei")).date()
+            default_period = today.replace(day=1) - timedelta(days=1)
+            month_prefix = prefix
+        year_key, month_key = month_prefix + 'year', month_prefix + 'month'
         cols = st.columns([1, 1, 2])
-        year = cols[0].number_input('年度', min_value=2000, max_value=2100, value=date.today().year, step=1, key=prefix + 'year',
+        year = cols[0].number_input('年度', min_value=2000, max_value=2100,
+                                    value=widget_default(year_key, default_period.year), step=1, key=year_key,
                                     on_change=_set_batch_amount, args=(amount_key, 0))
-        month = cols[1].selectbox('月份', list(range(1, 13)), index=date.today().month-1,
-                                  format_func=lambda m: f'{m} 月', key=prefix + 'month',
+        month = cols[1].selectbox('月份', list(range(1, 13)), index=widget_index(month_key, default_period.month),
+                                  format_func=lambda m: f'{m} 月', key=month_key,
                                   on_change=_set_batch_amount, args=(amount_key, 0))
         closing = cols[2].radio('結帳日', ['25 號', '31 號／月底'], index=1, horizontal=True, key=prefix + 'closing',
                                 on_change=_set_batch_amount, args=(amount_key, 0))
@@ -370,7 +380,7 @@ def render_batch_receipt(config, customer, records, *, prepaid=False):
     if not prepaid or credit:
         period_panel = st.container(border=True, key='receipt_batch_period')
         with period_panel:
-            start, end = _receipt_period_controls('batch_period_' + customer + '_', prefix + 'amount')
+            start, end = _receipt_period_controls('batch_period_' + customer + '_', prefix + 'amount', prepaid=prepaid)
             include_prior = st.toggle('包含前期未收', value=False, key='batch_period_' + customer + '_prior_opt_in',
                                       on_change=_set_batch_amount, args=(prefix + 'amount', 0))
         valid_period = start <= end
