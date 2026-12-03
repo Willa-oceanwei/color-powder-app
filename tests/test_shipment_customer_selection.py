@@ -1,3 +1,4 @@
+import pytest
 from streamlit.proto.WidgetStates_pb2 import WidgetStates
 
 from test_shipment_edit_save_flow import _editing_app
@@ -60,3 +61,33 @@ def test_customer_selection_keeps_address_when_previous_widget_state_arrives(tmp
     shipment = next(row for row in list_shipments(config) if row["shipment_number"] == "RD04-TEST")
     saved = get_shipment(config, shipment["id"])
     assert saved["address"] == "Master address"
+
+
+@pytest.mark.parametrize("save_immediately", [False, True])
+def test_missing_address_widget_value_preserves_delivery_address(tmp_path, save_immediately):
+    config, original, app = _editing_app(tmp_path)
+    update_customer(config, CustomerInput("C01", "Customer", address="Master address"))
+    app.button(key="shipment_edit").click().run()
+    address = next(widget for widget in app.text_input if widget.label == "送貨地址")
+    assert address.value == "Master address"
+
+    # No text value in a browser update differs from explicitly sending "".
+    address.set_value(None)
+    if save_immediately:
+        app.button(key="shipment_save").click().run()
+        assert not app.exception and not app.error
+        saved = get_shipment(config, original["id"])
+        assert saved["address"] == "Master address"
+        assert saved["version"] > original["version"]
+    else:
+        app.run()
+        assert not app.exception
+        assert app.session_state["shipment_draft"]["address"] == "Master address"
+        address = next(widget for widget in app.text_input if widget.label == "送貨地址")
+        assert address.value == "Master address"
+        address.set_value("")
+        app.button(key="shipment_save").click().run()
+        assert not app.exception and not app.error
+        saved = get_shipment(config, original["id"])
+        assert saved["address"] == ""
+        assert saved["_cleared_contacts"]["address"] is True

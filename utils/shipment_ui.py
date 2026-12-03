@@ -291,9 +291,9 @@ def _sync_edit_details(document, prefix):
     state = st.session_state
     for field in ("notes", "payment_terms", "paid_in_full", *CONTACT_FIELDS):
         key = _edit_field_key(prefix, field)
-        if key not in state:
+        value = state.get(key)
+        if value is None:
             continue
-        value = state[key]
         if field in CONTACT_FIELDS and value != str(document.get(field) or ""):
             document.setdefault("_cleared_contacts", {})[field] = not value.strip()
         document[field] = value
@@ -363,8 +363,9 @@ def _save_before_render(config, draft, prefix):
         return False
     document = deepcopy(draft)
     for field in ("shipment_number", "recipient_id", "recipient_name"):
-        if prefix + field in state:
-            document[field] = state[prefix + field]
+        value = state.get(prefix + field)
+        if value is not None:
+            document[field] = value
     _sync_edit_details(document, prefix)
     if prefix + "number_mode" in state:
         document["number_mode"] = "date" if state[prefix + "number_mode"] == "依日期生成" else "manual"
@@ -1095,7 +1096,12 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
             _readonly_field(label, previous)
             return
         widget_key = prefix + "invoice_" + key if target is not None else _edit_field_key(prefix, key)
-        value = st.text_input(label, value=widget_default(widget_key, previous), key=widget_key)
+        # An update without a text value must not clear a field in the draft.
+        if st.session_state.get(widget_key) is None:
+            st.session_state[widget_key] = previous
+        value = st.text_input(label, value=None, key=widget_key)
+        if value is None:
+            return
         if target is None and key in CONTACT_FIELDS and value != previous:
             document.setdefault("_cleared_contacts", {})[key] = not value.strip()
         data[key] = value
