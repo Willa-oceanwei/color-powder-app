@@ -1,5 +1,5 @@
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime
 from uuid import uuid4
 
 import pytest
@@ -140,6 +140,37 @@ def test_month_period_handles_closing_day_and_short_months(year, month, closing,
     from utils.receivable_ui import month_receipt_period
     start, end = month_receipt_period(year, month, closing)
     assert start.day == 1 and end.day == last and start.month == end.month == month
+
+
+@pytest.mark.parametrize('utc_now, expected', [
+    ('2026-12-03T02:00:00+00:00', (2026, 11)),
+    ('2026-12-31T16:00:00+00:00', (2026, 12)),
+])
+def test_batch_entry_defaults_to_previous_taipei_month(config, monkeypatch, utc_now, expected):
+    from utils import receivable_ui
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime.fromisoformat(utc_now).astimezone(tz)
+
+    monkeypatch.setattr(receivable_ui, 'datetime', FrozenDateTime)
+    shipment(config)
+    root = str(Path(__file__).resolve().parents[1])
+    app = AppTest.from_string(f'''import sys
+sys.path.insert(0,{root!r})
+from pathlib import Path
+from utils.database import DatabaseConfig
+from utils.receivable_ui import render_receipt_entry
+render_receipt_entry(DatabaseConfig(backend="sqlite",path=Path({str(config.path)!r})))
+''').run(timeout=30)
+    app.radio(key='receipt_mode').set_value('月結／批次收款').run()
+    assert not app.exception
+    assert app.number_input(key='batch_period_A01_year').value == expected[0]
+    assert app.selectbox(key='batch_period_A01_month').value == expected[1]
+
+    app.selectbox(key='batch_period_A01_month').set_value(9).run()
+    assert app.selectbox(key='batch_period_A01_month').value == 9
 
 
 def test_month_totals_cutoff_custom_range_and_prior_balance_ui(config):
