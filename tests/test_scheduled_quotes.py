@@ -108,6 +108,49 @@ render_scheduled_quotes(DatabaseConfig('sqlite',Path({str(config.path)!r})))
     assert updated['price'] == '300' and not updated['active']
 
 
+def test_quote_product_lookup_by_name_preserves_unsaved_fields(config):
+    from utils.product_repository import blank_product, save_product, set_product_active
+
+    save_product(config, dict(blank_product(), product_id='AD01', name='分散劑', specification='水性', sales_unit='罐'))
+    save_product(config, dict(blank_product(), product_id='AD02', name='分散劑', specification='油性', sales_unit='桶'))
+    retired = save_product(config, dict(blank_product(), product_id='AD03', name='分散劑'))
+    set_product_active(config, 'AD03', retired['version'], active=False, reason='測試停用')
+    root = str(Path(__file__).resolve().parents[1])
+    app = AppTest.from_string(f'''import sys
+sys.path.insert(0,{root!r})
+from pathlib import Path
+from utils.database import DatabaseConfig
+from utils.scheduled_quote_ui import render_scheduled_quotes
+render_scheduled_quotes(DatabaseConfig('sqlite',Path({str(config.path)!r})))
+''').run()
+
+    next(w for w in app.selectbox if w.label == '客戶').set_value('C02')
+    next(w for w in app.text_input if w.label == '新單價').set_value('450')
+    next(w for w in app.text_input if w.label == '單位').set_value('罐')
+    next(w for w in app.selectbox if w.label == '課稅方式').set_value('內含')
+    next(w for w in app.date_input if w.label == '生效日期').set_value(date(2027, 1, 1))
+    next(w for w in app.text_area if w.label == '備註').set_value('保留這段備註')
+    next(w for w in app.text_input if w.label == '搜尋貨品').set_value('分散劑')
+    next(w for w in app.button if w.label == '搜尋貨品').click().run()
+    assert not app.exception
+    results = next(w for w in app.selectbox if w.label == '搜尋結果')
+    assert results.options == ['AD01 · 分散劑 · 水性 · 罐', 'AD02 · 分散劑 · 油性 · 桶']
+    assert not list_scheduled_quotes(config)
+
+    results.set_value('AD02')
+    next(w for w in app.button if w.label == '帶入貨品編號').click().run()
+    assert not app.exception
+    assert next(w for w in app.text_input if w.label == '貨品編號').value == 'AD02'
+    assert not list_scheduled_quotes(config)
+
+    next(w for w in app.button if w.label == '儲存預告報價').click().run()
+    assert not app.exception and app.success
+    saved = list_scheduled_quotes(config)[0]
+    assert tuple(saved[key] for key in ('customer_id', 'product_code', 'price', 'unit', 'tax_mode', 'effective_date', 'notes')) == (
+        'C02', 'AD02', '450', '罐', '內含', '2027-01-01', '保留這段備註',
+    )
+
+
 def test_shipment_notice_does_not_change_price_and_disappears_when_disabled(config, monkeypatch):
     import utils.scheduled_quote_repository as repo
     monkeypatch.setattr(repo, 'quote_today', lambda: date(2026, 10, 27))
