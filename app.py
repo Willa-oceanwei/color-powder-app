@@ -7139,6 +7139,7 @@ def render_production_order_workspace():
                                                          "目標載回數量": final_qty * multiplier,
                                                          "備註": f"{existing_oem.get('備註', '')}\n{merge_note}".strip()})
                                     update_outsourcing_order(DATABASE_CONFIG, existing_oem)
+                                    st.session_state["oem_data_loaded"] = False
                                 order["_merge_applied"] = "colorant"
                                 order["_merge_old_order_no"] = str(merge_match.get("生產單號", "")).strip()
                                 if found_row:
@@ -7195,6 +7196,7 @@ def render_production_order_workspace():
                                 logging.exception("Could not create outsourcing order after saving production order")
                                 st.warning(f"生產單 {order['生產單號']} 已儲存，代工單未建立。")
                             else:
+                                st.session_state["oem_data_loaded"] = False
                                 oem_msg = f"🎉 已建立代工單號：{oem_id}（{oem_qty} kg）\n💡 請至「代工管理」分頁編輯"
                                 st.toast(oem_msg)
 
@@ -7913,6 +7915,7 @@ def render_production_order_workspace():
                                 linked_order["代工數量"] = synced_qty
                                 linked_order["目標載回數量"] = float(synced_qty) * ratio
                                 update_outsourcing_order(DATABASE_CONFIG, linked_order)
+                                st.session_state["oem_data_loaded"] = False
 
                         # 同步更新本地 df_order
                         if "出貨數量顯示方式" not in df_order.columns:
@@ -8028,8 +8031,11 @@ if menu == "代工管理":
     from datetime import datetime, timedelta
 
     # ================================================================
-    # 📌 資料載入：只有第一次進入、或寫入後才重新讀 Google Sheet
+    # 首次進入、代工資料有異動或手動重新整理時才讀取 Turso。
     # ================================================================
+    oem_snapshot_keys = ("df_oem", "df_delivery", "df_return", "oem_all_lifecycle_orders")
+    oem_keys_ready = all(k in st.session_state for k in oem_snapshot_keys)
+
     def load_oem_data():
         """重新從 Turso 讀取代工主檔與不可變 ledger。"""
         try:
@@ -8054,8 +8060,13 @@ if menu == "代工管理":
             ])
             df_delivery_ = pd.DataFrame(delivery_rows_)
             df_return_ = pd.DataFrame(return_rows_)
+            loaded = True
         except Exception as exc:
             st.error(f"❌ 無法從 Turso 載入代工資料：{exc}")
+            st.session_state.oem_data_loaded = False
+            if all(key in st.session_state for key in oem_snapshot_keys):
+                return False
+            loaded = False
             all_lifecycle_orders_ = []
             df_oem_ = pd.DataFrame(columns=["代工單號", "生產單號", "配方編號", "客戶名稱",
                                              "代工數量", "目標載回數量", "轉換倍率", "代工廠商", "備註", "狀態", "建立時間", "已交貨", "交貨備註"])
@@ -8075,17 +8086,17 @@ if menu == "代工管理":
         st.session_state.df_delivery = df_delivery_
         st.session_state.df_return   = df_return_
         st.session_state.oem_all_lifecycle_orders = all_lifecycle_orders_
-        st.session_state.oem_data_loaded = True
+        st.session_state.oem_data_loaded = loaded
+        return loaded
 
-    # ── 只有第一次進入時才讀 Turso，rerun 時直接用 session_state ──
-    # 也防禦舊 session：若旗標存在但必要資料缺漏，仍強制補載
-    oem_keys_ready = all(k in st.session_state for k in [
-        "df_oem", "df_delivery", "df_return", "oem_all_lifecycle_orders",
-    ])
+    refresh_oem = st.button("🔄 重新整理代工資料", key="reload_oem_data")
+    if refresh_oem:
+        invalidate_read_cache(DATABASE_CONFIG)
     oem_data_started_at = time.perf_counter()
-    oem_data_cached = st.session_state.get("oem_data_loaded", False) and oem_keys_ready
-    if (not st.session_state.get("oem_data_loaded", False)) or (not oem_keys_ready):
-        load_oem_data()
+    oem_data_cached = not refresh_oem and st.session_state.get("oem_data_loaded", False) and oem_keys_ready
+    if not oem_data_cached:
+        if load_oem_data() and refresh_oem:
+            st.toast("已重新整理代工資料", icon="🔄")
     log_performance("outsourcing_initial_data", oem_data_started_at, cached=oem_data_cached)
 
     # 取出 DataFrame（全程用 session_state，不重讀 Turso）
@@ -8333,16 +8344,6 @@ if menu == "代工管理":
                 )
                 st.session_state["oem_saved"] = new_oem_id
                 st.rerun()
-
-        st.markdown("---")
-        if st.button("📥 重新載入代工資料", key="reload_oem_tab1_bottom", use_container_width=True):
-            invalidate_read_cache(DATABASE_CONFIG)
-            try:
-                load_oem_data()
-                st.toast("已從 Turso 重新載入代工資料", icon="🔄")
-            except Exception as e:
-                st.toast(f"重新載入失敗：{e}", icon="❌")
-            st.rerun()
 
     # ================================================================
     # Tab 2：編輯代工
