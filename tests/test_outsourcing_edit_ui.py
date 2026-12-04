@@ -61,6 +61,52 @@ tab2 = st.container()
     return AppTest.from_string(script).run(timeout=30)
 
 
+def test_refresh_reads_new_outsourcing_rows_and_preserves_last_view_on_failure(config):
+    root = Path(__file__).resolve().parents[1]
+    source = (root / 'app.py').read_text(encoding='utf-8')
+    page = source.split('# ======== 代工管理分頁 =========', 1)[1].split('# 共用輔助函式', 1)[0]
+    app = AppTest.from_string(f'''import sys, time, concurrent.futures
+sys.path.insert(0, {str(root)!r})
+from pathlib import Path
+import streamlit as st
+from utils.database import DatabaseConfig
+from utils.outsourcing_repository import list_outsourcing_orders, list_outsourcing_events
+from utils.read_cache import invalidate_read_cache
+DATABASE_CONFIG = DatabaseConfig(backend='sqlite', path=Path({str(config.path)!r}))
+log_performance = lambda *args, **kwargs: None
+menu = '代工管理'
+if st.session_state.get('simulate_oem_read_failure'):
+    def list_outsourcing_orders(*args, **kwargs):
+        raise RuntimeError('test offline')
+{page}
+''').run()
+    assert not app.exception
+    assert len(app.session_state['df_oem']) == 2
+    for number in ('OEMP002', 'OEMP003'):
+        create_outsourcing_order(config, {
+            '代工單號': number, '生產單號': number[3:], '配方編號': 'R002',
+            '代工數量': 40, '目標載回數量': 40,
+        })
+    app.run()
+    assert len(app.session_state['df_oem']) == 2
+
+    app.session_state['oem_data_loaded'] = False  # Marked after a production transfer commits.
+    app.run()
+    assert set(app.session_state['df_oem']['代工單號']) >= {'OEMP002', 'OEMP003'}
+
+    add_outsourcing_delivery(config, 'OEMP002', '2026/12/04', 15)
+    app.button(key='reload_oem_data').click().run()
+    assert not app.exception and not app.error
+    assert list(app.session_state['df_delivery']['代工單號']) == ['OEMP002']
+
+    app.session_state['simulate_oem_read_failure'] = True
+    app.button(key='reload_oem_data').click().run()
+    assert not app.exception and app.error
+    assert not app.session_state['oem_data_loaded']
+    assert len(app.session_state['df_oem']) == 4
+    assert list(app.session_state['df_delivery']['代工單號']) == ['OEMP002']
+
+
 def choose(app, order_id):
     picker = app.selectbox(key="select_oem_edit")
     picker.set_value(next(option for option in picker.options if option.startswith(order_id))).run()
