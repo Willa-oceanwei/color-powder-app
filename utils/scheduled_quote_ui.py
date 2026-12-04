@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 
 from .customer_repository import customer_display_name, list_customers
+from .product_repository import list_products
 from .read_cache import invalidate_read_cache
 from .scheduled_quote_repository import (
     QuoteError, effective_quote_notices, list_scheduled_quotes, quote_today, save_scheduled_quote,
@@ -41,6 +42,58 @@ REMINDER_HELP_STYLE = """
 """
 
 
+PRODUCT_LOOKUP_LIMIT = 50
+PRODUCT_LOOKUP_STATE = "scheduled_quote_product_lookup"
+
+
+def _use_product_code(prefix):
+    lookup = st.session_state.get(PRODUCT_LOOKUP_STATE, {})
+    code = st.session_state.get(prefix + "product_choice")
+    if lookup.get("prefix") == prefix and code in lookup["choices"]:
+        st.session_state[prefix + "code"] = code
+
+
+def _render_product_lookup(config, prefix):
+    lookup = st.session_state.get(PRODUCT_LOOKUP_STATE, {})
+    if lookup.get("prefix") != prefix:
+        lookup = {}
+        st.session_state.pop(PRODUCT_LOOKUP_STATE, None)
+    with st.expander("用品名或貨號查詢", expanded=bool(lookup)):
+        keyword_col, search_col = st.columns([3, 1], vertical_alignment="bottom")
+        keyword = keyword_col.text_input("搜尋貨品", key=prefix + "product_keyword",
+                                         placeholder="例如：分散劑").strip()
+        if search_col.form_submit_button("搜尋貨品"):
+            lookup = {}
+            st.session_state.pop(PRODUCT_LOOKUP_STATE, None)
+            st.session_state.pop(prefix + "product_choice", None)
+            if not keyword:
+                st.info("請先輸入品名、貨號或規格。")
+            else:
+                try:
+                    products = list_products(config, query=keyword)
+                except Exception:
+                    st.error("貨品資料暫時無法讀取，請再搜尋一次。")
+                else:
+                    choices = {}
+                    for product in products[:PRODUCT_LOOKUP_LIMIT]:
+                        code = product["product_id"]
+                        details = [code, product["name"], product["specification"], product["sales_unit"]]
+                        choices[code] = " · ".join(detail for detail in details if detail)
+                    lookup = dict(prefix=prefix, keyword=keyword, choices=choices, count=len(products))
+                    st.session_state[PRODUCT_LOOKUP_STATE] = lookup
+        if lookup:
+            choices = lookup["choices"]
+            if not choices:
+                st.info(f"找不到符合「{lookup['keyword']}」的在用貨品。可換關鍵字或手填貨號。")
+            else:
+                if lookup["count"] > PRODUCT_LOOKUP_LIMIT:
+                    st.caption(f"顯示前 {PRODUCT_LOOKUP_LIMIT} 筆，請輸入更完整的關鍵字縮小範圍。")
+                result_col, apply_col = st.columns([3, 1], vertical_alignment="bottom")
+                result_col.selectbox("搜尋結果", list(choices), index=None, format_func=choices.__getitem__,
+                                     key=prefix + "product_choice", placeholder="選擇要帶入的貨品")
+                apply_col.form_submit_button("帶入貨品編號", on_click=_use_product_code, args=(prefix,))
+
+
 def render_scheduled_quotes(config):
     st.html(REMINDER_HELP_STYLE)
     st.subheader("預告報價")
@@ -66,12 +119,13 @@ def render_scheduled_quotes(config):
     options = [""] + [c["customer_id"] for c in customers if c["lifecycle_status"] == "active"]
     if current.get("customer_id") and current["customer_id"] not in options:
         options.append(current["customer_id"])
-    with st.form("scheduled_quote_form"):
+    with st.form("scheduled_quote_form", enter_to_submit=False):
         cols = st.columns(2)
         customer_id = cols[0].selectbox("客戶", options,
             index=options.index(current.get("customer_id", "")), key=prefix + "customer",
             format_func=lambda value: f"{value} · {names.get(value, value)}" if value else "請選擇客戶")
         code = cols[1].text_input("貨品編號", value=current.get("product_code", ""), key=prefix + "code")
+        _render_product_lookup(config, prefix)
         cols = st.columns(3)
         price = cols[0].text_input("新單價", value=current.get("price", ""), key=prefix + "price")
         unit = cols[1].text_input("單位", value=current.get("unit", "KG"), key=prefix + "unit")
