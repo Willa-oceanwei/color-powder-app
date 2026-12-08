@@ -24,7 +24,7 @@ from typing import Any, Protocol
 from .read_cache import invalidate_read_cache
 
 DEFAULT_DB_PATH = Path("data/colorpowder.db")
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 LOGGER = logging.getLogger(__name__)
 MAIN_TABLES = {
     "recipe_code_reviews",
@@ -45,6 +45,7 @@ MAIN_TABLES = {
     "suppliers",
     "supplier_aliases",
     "inventory_movements",
+    "purchase_orders", "purchase_shipments", "supplier_item_codes",
     "recipes",
     "recipe_components",
     "production_orders",
@@ -449,6 +450,35 @@ CREATE INDEX IF NOT EXISTS idx_sales_returns_shipment ON sales_returns(shipment_
 """
 
 
+PURCHASE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS supplier_item_codes (
+    supplier_id TEXT NOT NULL REFERENCES suppliers(supplier_id),
+    supplier_code TEXT NOT NULL,
+    powder_id TEXT NOT NULL REFERENCES color_powders(colorpowder_id),
+    PRIMARY KEY(supplier_id, supplier_code)
+);
+CREATE TABLE IF NOT EXISTS purchase_orders (
+    id TEXT PRIMARY KEY,
+    order_number TEXT NOT NULL UNIQUE,
+    company TEXT NOT NULL,
+    supplier_id TEXT NOT NULL REFERENCES suppliers(supplier_id),
+    supplier_name TEXT NOT NULL,
+    order_date TEXT NOT NULL,
+    notes TEXT NOT NULL,
+    items_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS purchase_shipments (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES purchase_orders(id),
+    shipped_date TEXT NOT NULL,
+    items_json TEXT NOT NULL,
+    received_date TEXT,
+    received_items_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_shipments_order ON purchase_shipments(order_id, shipped_date);
+"""
+
+
 def _initialize_schema(conn: SqlExecutor) -> None:
     """Create/validate the current schema on an open SQLite-compatible connection."""
     # Metadata-only upgrades must not rerun old business-data backfills.
@@ -461,9 +491,10 @@ def _initialize_schema(conn: SqlExecutor) -> None:
     metadata_tables = CARWASH_MERGE_TABLES | {
         "recipe_code_reviews", "production_order_history_previews",
         "production_order_inventory_recoveries", "sales_returns",
+        "purchase_orders", "purchase_shipments", "supplier_item_codes",
     }
     if (health is not None
-            and (health.schema_version in (32, 33, 34, 35, 36)
+            and (health.schema_version in (32, 33, 34, 35, 36, 37)
                  or (health.schema_version == SCHEMA_VERSION
                      and not metadata_tables.issubset(health.existing_tables)))
             and (MAIN_TABLES - metadata_tables).issubset(health.existing_tables)
@@ -473,6 +504,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         _execute_script(conn, RECIPE_CODE_REVIEW_SCHEMA)
         _execute_script(conn, PRODUCTION_ORDER_HISTORY_PREVIEW_SCHEMA)
         _execute_script(conn, SALES_RETURN_SCHEMA)
+        _execute_script(conn, PURCHASE_SCHEMA)
         conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                      (SCHEMA_VERSION, utc_now_iso()))
         return
@@ -1214,6 +1246,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
     _execute_script(conn, RECIPE_CODE_REVIEW_SCHEMA)
     _execute_script(conn, PRODUCTION_ORDER_HISTORY_PREVIEW_SCHEMA)
     _execute_script(conn, SALES_RETURN_SCHEMA)
+    _execute_script(conn, PURCHASE_SCHEMA)
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
         (SCHEMA_VERSION, utc_now_iso()),

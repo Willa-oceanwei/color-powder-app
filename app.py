@@ -9424,10 +9424,27 @@ elif menu == "採購管理":
     # )
 
     # ===== Tab 分頁 =====
-    tab1, tab2, tab3, tab4 = st.tabs(["📥 進貨新增", "🔍 進貨查詢", "✏️ 進貨編輯/刪除", "🏢 供應商管理"])
+    from utils.purchase_repository import list_orders
+    from utils.purchase_ui import (
+        render_code_mapping, render_history, render_order_form, render_pending_receipts,
+    )
+
+    purchase_orders = None
+    try:
+        purchase_orders = list_orders(DATABASE_CONFIG)
+    except Exception:
+        logging.exception("Could not load purchase orders")
+        st.error("暫時無法載入採購單資料，請稍後再試。")
+
+    tab1, tab2, tab3, tab4, order_tab, history_tab, mapping_tab = st.tabs([
+        "📥 進貨新增", "🔍 進貨查詢", "✏️ 進貨編輯/刪除", "🏢 供應商管理",
+        "採購單", "採購記錄", "供應商料號對照",
+    ])
 
     # ========== Tab 1：進貨新增（Form 版） ==========
     with tab1:
+        if purchase_orders is not None:
+            render_pending_receipts(DATABASE_CONFIG, purchase_orders, invalidate_inventory_caches)
     
         # ✅ Turso 是庫存 movement 正式資料來源
         records = list_inventory_movements(DATABASE_CONFIG)
@@ -9583,6 +9600,14 @@ elif menu == "採購管理":
             except Exception as e:
                 st.toast(f"重新載入失敗：{e}", icon="❌")
             st.rerun()
+
+    if purchase_orders is not None:
+        with order_tab:
+            render_order_form(DATABASE_CONFIG, purchase_orders)
+        with history_tab:
+            render_history(DATABASE_CONFIG, purchase_orders, records)
+        with mapping_tab:
+            render_code_mapping(DATABASE_CONFIG)
 
     # ========== Tab 2：進貨查詢 ==========
     with tab2:
