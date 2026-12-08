@@ -24,7 +24,7 @@ from typing import Any, Protocol
 from .read_cache import invalidate_read_cache
 
 DEFAULT_DB_PATH = Path("data/colorpowder.db")
-SCHEMA_VERSION = 38
+SCHEMA_VERSION = 39
 LOGGER = logging.getLogger(__name__)
 MAIN_TABLES = {
     "recipe_code_reviews",
@@ -46,6 +46,7 @@ MAIN_TABLES = {
     "supplier_aliases",
     "inventory_movements",
     "purchase_orders", "purchase_shipments", "supplier_item_codes",
+    "purchase_company_stamps", "purchase_order_stamps",
     "recipes",
     "recipe_components",
     "production_orders",
@@ -476,6 +477,16 @@ CREATE TABLE IF NOT EXISTS purchase_shipments (
     received_items_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_purchase_shipments_order ON purchase_shipments(order_id, shipped_date);
+CREATE TABLE IF NOT EXISTS purchase_company_stamps (
+    id INTEGER PRIMARY KEY,
+    company TEXT NOT NULL,
+    image_png BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchase_company_stamps_company ON purchase_company_stamps(company, id);
+CREATE TABLE IF NOT EXISTS purchase_order_stamps (
+    order_id TEXT PRIMARY KEY REFERENCES purchase_orders(id),
+    stamp_id INTEGER NOT NULL REFERENCES purchase_company_stamps(id)
+);
 """
 
 
@@ -492,9 +503,10 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         "recipe_code_reviews", "production_order_history_previews",
         "production_order_inventory_recoveries", "sales_returns",
         "purchase_orders", "purchase_shipments", "supplier_item_codes",
+        "purchase_company_stamps", "purchase_order_stamps",
     }
     if (health is not None
-            and (health.schema_version in (32, 33, 34, 35, 36, 37)
+            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38)
                  or (health.schema_version == SCHEMA_VERSION
                      and not metadata_tables.issubset(health.existing_tables)))
             and (MAIN_TABLES - metadata_tables).issubset(health.existing_tables)
