@@ -3,7 +3,7 @@ name: Color Powder Google Drive backup
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17 1 1,15 * *'
+    - cron: '17 1 15 * *'
 
 permissions:
   contents: read
@@ -16,13 +16,25 @@ jobs:
   backup:
     if: github.repository == 'Willa-oceanwei/color-powder-app' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.BACKUP_SCHEDULE_ENABLED == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned Turso client
+        run: |
+          printf '%s\n' 'libsql==0.1.11 --hash=sha256:2d6d2c29ea9729de9b93a59618695245a230544725a7610041c46bd63fe8a7d9' > "$RUNNER_TEMP/backup-requirements.txt"
+          python -m pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/backup-requirements.txt"
+      - name: Verify local backup fixtures
+        run: python -m unittest discover -s tests -p test_color_powder_backup.py
       - name: Back up to the designated Google Drive folder
         env:
           BACKUP_UPLOAD_URL: ${{ secrets.BACKUP_UPLOAD_URL }}
           BACKUP_UPLOAD_KEY: ${{ secrets.BACKUP_UPLOAD_KEY }}
-        run: python3 scripts/backup_color_powder.py "$RUNNER_TEMP" --upload
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          TURSO_BACKUP_READ_TOKEN: ${{ secrets.TURSO_BACKUP_READ_TOKEN }}
+        run: python scripts/backup_color_powder.py "$RUNNER_TEMP" --include-turso --upload

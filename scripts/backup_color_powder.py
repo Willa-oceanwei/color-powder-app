@@ -11,18 +11,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import shutil
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
-from zipfile import BadZipFile, ZIP_STORED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 REPOSITORY = "https://github.com/Willa-oceanwei/color-powder-app.git"
 TAIPEI = timezone(timedelta(hours=8))
 PROJECT = "color-powder-app"
 MAX_BACKUP_BYTES = 25 * 1024 * 1024
+TURSO_MEMBER = "turso/colorpowder.db"
+EXPECTED_TABLES = {"color_powders", "inventory_movements", "production_orders"}
 
 
 def upload_to_drive(path, url, key):
@@ -68,7 +72,44 @@ def git(*args, capture=False):
     return result.stdout.decode("utf-8").strip() if capture else None
 
 
-def build_backup(workspace):
+def export_turso_snapshot(workspace):
+    """Pull a fresh replica; never execute a write against Turso."""
+    import libsql
+
+    url = os.environ.get("TURSO_DATABASE_URL", "")
+    token = os.environ.get("TURSO_BACKUP_READ_TOKEN") or os.environ.get("TURSO_AUTH_TOKEN")
+    if not token or not re.fullmatch(r"(?:libsql|https)://[A-Za-z0-9-]+\.turso\.io/?", url):
+        raise ValueError("Turso backup configuration is missing or invalid.")
+    replica_path = workspace / "replica.db"
+    final_path = workspace / "colorpowder.db"
+    try:
+        with closing(libsql.connect(str(replica_path), sync_url=url, auth_token=token)) as replica:
+            replica.sync()
+        # Copy through SQLite's backup API so the final DB includes committed WAL
+        # pages and restores independently of the replica and its sidecar files.
+        with closing(sqlite3.connect(replica_path.as_uri() + "?mode=ro", uri=True)) as source:
+            with closing(sqlite3.connect(final_path)) as destination:
+                source.backup(destination)
+                destination.execute("PRAGMA journal_mode=DELETE").fetchone()
+        validate_snapshot(final_path)
+    except Exception:
+        # Credentials and database contents must not appear in public Actions logs.
+        raise ValueError("Turso sync or SQLite integrity/schema verification failed.") from None
+    return final_path
+
+
+def validate_snapshot(db_path):
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as database:
+        if database.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("SQLite integrity check failed.")
+        tables = {name for (name,) in database.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table'"
+        )}
+        if not EXPECTED_TABLES.issubset(tables):
+            raise ValueError("Expected color powder tables are missing.")
+
+
+def build_backup(workspace, database_path=None):
     repository = workspace / "source.git"
     archive_path = workspace / "backup.zip"
     bundle = workspace / f"{PROJECT}.bundle"
@@ -90,11 +131,15 @@ def build_backup(workspace):
         f"Backed up at: {datetime.now(TAIPEI).isoformat(timespec='seconds')}\n"
         f"Git restore: git clone {PROJECT}.bundle {PROJECT}-restored\n"
         "For all backed-up branch refs and tags, add --mirror after git clone.\n"
-        "Scope: tracked GitHub source and Git history. Live databases and hosted "
-        "credentials/settings are outside this archive.\n"
+        "Scope: tracked GitHub source and Git history. Hosted credentials/settings "
+        "are outside this archive.\n"
+        + (f"Turso: {TURSO_MEMBER}; standalone SQLite, verified with integrity_check.\n"
+           if database_path else "Turso: not included.\n")
     )
     with ZipFile(archive_path, "a", compression=ZIP_STORED) as archive:
         archive.write(bundle, bundle.name)
+        if database_path is not None:
+            archive.write(database_path, TURSO_MEMBER, compress_type=ZIP_DEFLATED)
         archive.writestr("backup-info.txt", metadata)
     return archive_path, commit
 
@@ -125,6 +170,7 @@ def main():
     )
     parser.add_argument("destination", type=Path, help="備份 ZIP 的暫存資料夾")
     parser.add_argument("--upload", action="store_true", help="上傳到 Google Drive")
+    parser.add_argument("--include-turso", action="store_true", help="加入經完整性檢查的 Turso SQLite 備份")
     args = parser.parse_args()
     destination = args.destination.expanduser()
     if not destination.is_dir():
@@ -141,11 +187,18 @@ def main():
 
     try:
         with TemporaryDirectory(prefix=f"{PROJECT}-") as temporary:
-            archive, commit = build_backup(Path(temporary))
+            workspace = Path(temporary)
+            database = export_turso_snapshot(workspace) if args.include_turso else None
+            archive, commit = build_backup(workspace, database_path=database)
             backup_path = write_to_destination(archive, destination, commit)
         if args.upload:
             file_id = upload_to_drive(backup_path, url, key)
             print(f"Google Drive 備份已校驗：{backup_path.name} ({file_id})")
+            if args.include_turso:
+                print("FULL_BACKUP_VERIFIED " + json.dumps({
+                    "file_id": file_id, "name": backup_path.name, "commit": commit,
+                    "size": backup_path.stat().st_size, "turso_member": TURSO_MEMBER,
+                }, separators=(",", ":")))
     except (OSError, subprocess.SubprocessError, BadZipFile, ValueError) as error:
         print(f"備份失敗：{error}", file=sys.stderr)
         return 1
