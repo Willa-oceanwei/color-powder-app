@@ -1,0 +1,97 @@
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from scripts import backup_color_powder as backup
+
+
+class BackupTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def fixture_libsql(self, expected_url, expected_token):
+        class Replica:
+            def __init__(self, path):
+                self.path = path
+
+            def sync(self):
+                db = sqlite3.connect(self.path)
+                try:
+                    db.executescript("""
+                        PRAGMA journal_mode=WAL;
+                        CREATE TABLE color_powders(id TEXT PRIMARY KEY);
+                        CREATE TABLE inventory_movements(id TEXT PRIMARY KEY);
+                        CREATE TABLE production_orders(id TEXT PRIMARY KEY);
+                        INSERT INTO inventory_movements VALUES ('verified test row');
+                    """)
+                    db.commit()
+                finally:
+                    db.close()
+
+            def close(self):
+                pass
+
+        def connect(path, *, sync_url, auth_token):
+            self.assertEqual((sync_url, auth_token), (expected_url, expected_token))
+            return Replica(path)
+
+        return types.SimpleNamespace(connect=connect)
+
+    def test_pull_package_restore_and_drive_receipt(self):
+        url, token = "libsql://example-owner.turso.io", "test-read-only"
+        with patch.dict(os.environ, {
+            "TURSO_DATABASE_URL": url, "TURSO_BACKUP_READ_TOKEN": token,
+            "TURSO_AUTH_TOKEN": "should-not-be-selected",
+        }), patch.dict("sys.modules", {"libsql": self.fixture_libsql(url, token)}):
+            snapshot = backup.export_turso_snapshot(self.root)
+        orig_repo = self.root / "fixture-repo"
+        orig_repo.mkdir()
+        backup.git("-C", orig_repo, "init", "--quiet", "--initial-branch=main")
+        (orig_repo / "app.py").write_text("print('fixture')\n")
+        backup.git("-C", orig_repo, "add", "app.py")
+        backup.git("-C", orig_repo, "-c", "user.name=Backup Test",
+                   "-c", "user.email=backup-test@example.invalid", "commit", "-qm", "fixture")
+        with patch.object(backup, "REPOSITORY", str(orig_repo)):
+            archive, commit = backup.build_backup(self.root, snapshot)
+        zip_path = backup.write_to_destination(archive, self.root, commit)
+        with ZipFile(zip_path) as bundle:
+            self.assertIsNone(bundle.testzip())
+            self.assertIn("color-powder-app/app.py", bundle.namelist())
+            self.assertIn("color-powder-app.bundle", bundle.namelist())
+            self.assertNotIn("turso/colorpowder.db-wal", bundle.namelist())
+            output = self.root / "restore.db"
+            output.write_bytes(bundle.read(backup.TURSO_MEMBER))
+        backup.validate_snapshot(output)
+        with sqlite3.connect(output) as db:
+            self.assertEqual(db.execute("SELECT id FROM inventory_movements").fetchone()[0], "verified test row")
+        def make_receipt(request, **kwargs):
+            payload = json.loads(request.data)
+            return io.BytesIO(json.dumps({
+                "ok": True, "id": "test_file", "name": payload["name"],
+                "sha256": payload["sha256"], "size": zip_path.stat().st_size,
+            }).encode())
+        with patch.object(backup, "urlopen", make_receipt):
+            self.assertEqual(backup.upload_to_drive(zip_path, "https://example.invalid", "secret"), "test_file")
+        with patch.object(backup, "urlopen", lambda *_args, **_kwargs: io.BytesIO(b'{"ok":true,"id":"test"}')):
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                backup.upload_to_drive(zip_path, "https://example.invalid", "secret")
+
+    def test_empty_or_wrong_database_cannot_be_certified(self):
+        path = self.root / "other.db"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE other(id)")
+        with self.assertRaisesRegex(ValueError, "tables"):
+            backup.validate_snapshot(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
