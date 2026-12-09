@@ -89,7 +89,7 @@ def test_recipe_page_wires_shared_reads_and_write_invalidation():
     assert "executor.submit(list_color_powders, DATABASE_CONFIG, include_inactive=True)" in section
     assert "remember_recipe_powders(DATABASE_CONFIG, st.session_state, initial_powders)" in section
     assert "recipe_powder_entities = load_recipe_powders(DATABASE_CONFIG, st.session_state)" in section
-    assert "powder_entities = recipe_powder_entities" in section
+    assert section.count("recipe_powder_dataframe(recipe_powder_entities, include_inactive=True)") == 1
     assert "powder_entities = list_color_powders" not in section
     # Reload, save, activation and replacement all invalidate only this page's cache.
     assert section.count("invalidate_recipe_powders(st.session_state)") == 4

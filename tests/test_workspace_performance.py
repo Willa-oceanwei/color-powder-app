@@ -234,8 +234,13 @@ render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(confi
     assert app.text_input(key="shipment_1_recipient_id").value == "C01"
     assert next(w for w in app.text_input if w.label == "送貨地址").value == "Delivery address"
     assert app.dataframe
-    assert all(reads.count(name) == 1 for name in (
-        "get_customer", "list_customers", "shipment_choices", "shipment_price_history"))
+    assert reads.count("get_customer") == reads.count("list_customers") == 1
+    assert "shipment_choices" not in reads and "shipment_price_history" not in reads
+
+    app.toggle(key="shipment_1_show_product_search").set_value(True).run()
+    assert not app.exception
+    assert reads.count("shipment_choices") == reads.count("shipment_price_history") == 1
+    assert app.selectbox(key="shipment_1_recipe_picker_C01").value == ""
 
 
 def test_sidebar_switch_runs_once_and_retains_outgoing_shipment_grid():

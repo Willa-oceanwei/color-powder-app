@@ -13,11 +13,15 @@ from .read_cache import cached_read
 @cached_read
 def _customer_directory(config):
     with connect_from_config(config) as conn:
-        customers = _mappings(conn.execute("SELECT customer_id,name,short_name FROM customers"))
-        aliases = _mappings(conn.execute("SELECT alias,customer_id FROM customer_aliases"))
-    codes = {c['customer_id']: customer_display_name(c) for c in customers}
-    names = {c['name']: codes[c['customer_id']] for c in customers}
-    names.update({a['alias']: codes[a['customer_id']] for a in aliases if a['customer_id'] in codes})
+        rows = _mappings(conn.execute("""
+            SELECT customer_id, name, short_name, NULL AS alias, 0 AS is_alias FROM customers
+            UNION ALL
+            SELECT customer_id, NULL, NULL, alias, 1 FROM customer_aliases
+        """))
+    codes = {row["customer_id"]: customer_display_name(row) for row in rows if not row["is_alias"]}
+    names = {row["name"]: codes[row["customer_id"]] for row in rows if not row["is_alias"]}
+    names.update({row["alias"]: codes[row["customer_id"]] for row in rows
+                  if row["is_alias"] and row["customer_id"] in codes})
     return codes, names
 
 
