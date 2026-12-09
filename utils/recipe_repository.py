@@ -413,6 +413,13 @@ def set_recipe_active(config: DatabaseConfig, recipe_id: str, *, active: bool, r
         existing = _mapping(conn.execute("SELECT * FROM recipes WHERE recipe_id=?", (recipe_id,)))
         if existing is None:
             raise RecipeNotFound(f"找不到配方編號 {recipe_id}")
+        if active and conn.execute(
+            """SELECT 1 FROM customer_recipe_dispositions AS d
+               JOIN customer_closures AS c ON c.customer_id=d.source_customer_id AND c.reopened_at IS NULL
+               WHERE d.recipe_id=? AND d.source_customer_id=?""",
+            (recipe_id, existing["customer_id"]),
+        ).fetchone():
+            raise RecipeError("此配方已有停業處理紀錄，請先到【客戶名單】交接配方或恢復客戶")
         conn.execute(
             """UPDATE recipes SET lifecycle_status=?, deleted_at=?, delete_reason=?,
                       version=version+1, updated_at=? WHERE recipe_id=?""",

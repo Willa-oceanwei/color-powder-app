@@ -6,7 +6,7 @@ from PIL import Image
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from utils.database import DatabaseConfig, connect_from_config, database_health_check, initialize_database
+from utils.database import SCHEMA_VERSION, DatabaseConfig, connect_from_config, database_health_check, initialize_database
 from utils.inventory_repository import list_inventory_movements
 from utils.purchase_pdf import purchase_pdf
 from utils.read_cache import invalidate_read_cache
@@ -141,7 +141,7 @@ def test_upgrade_v38_preserves_purchase_orders_without_imprinting_a_new_stamp(co
         conn.execute("DROP TABLE purchase_order_stamps")
         conn.execute("DROP TABLE purchase_company_stamps")
     initialize_database(config.path)
-    assert database_health_check(config).schema_version == 39
+    assert database_health_check(config).schema_version == SCHEMA_VERSION
     assert list_orders(config)[0]["id"] == "order"
     save_company_stamp(config, COMPANIES[0], _stamp_png((255, 0, 0, 255)))
     assert order_stamp(config, "order") is None

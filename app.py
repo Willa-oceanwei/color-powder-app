@@ -3966,6 +3966,7 @@ elif menu == "客戶名單":
     @st.fragment
     def render_customer_workspace():
         from streamlit.runtime.scriptrunner import get_script_run_ctx
+        from utils.customer_closure_ui import render_closed_customers, render_mark_closed
         from utils.customer_picker import render_customer_picker
         from utils.customer_repository import get_customer
 
@@ -3982,6 +3983,23 @@ elif menu == "客戶名單":
                 st.rerun(scope="fragment")
             else:
                 st.rerun()
+
+        def refresh_customer_status(message):
+            for key in ("customer_workspace_snapshot", "shipment_page_cache", "shipment_read_cache",
+                        "receivable_pages", "receivable_exports"):
+                st.session_state.pop(key, None)
+            st.session_state.editing_customer_id = ""
+            st.session_state.customer_reset_selection = True
+            st.toast(message)
+            rerun_customer_workspace()
+
+        def refresh_recipe_disposition(message):
+            for key in ("df_recipe", "recipe_management_df", "shipment_page_cache", "shipment_read_cache"):
+                st.session_state.pop(key, None)
+            st.session_state.recipe_data_loaded = False
+            st.session_state.production_data_loaded = False
+            st.toast(message)
+            rerun_customer_workspace()
 
         st.markdown("""
         <span class="customer-page-marker"></span>
@@ -4123,6 +4141,7 @@ elif menu == "客戶名單":
                     except (CustomerError, CustomerAlreadyExists) as exc:
                         st.error(str(exc))
                 if editing_id:
+                    render_mark_closed(DATABASE_CONFIG, editing_id, refresh_customer_status)
                     with st.expander("停用此客戶"):
                         st.caption(f"停用 {editing_id} 後將不再出現在一般客戶選單，歷史單據仍會保留。")
                         archive_reason = st.text_input("停用原因", key=f"customer_archive_reason_{editing_id}_{st.session_state.get('customer_form_epoch', 0)}")
@@ -4188,6 +4207,8 @@ elif menu == "客戶名單":
             if not editing_id:
                 with inactive_slot.container():
                     inactive_df = df[df["生命週期"] == "inactive"].copy() if not df.empty else df.copy()
+                    closed_ids = {row["customer_id"] for row in customer_entities if row.get("closed_on")}
+                    inactive_df = inactive_df[~inactive_df["客戶編號"].isin(closed_ids)]
                     inactive_customers = st.empty()
                     with inactive_customers.container():
                         with st.expander(f"已停用客戶（{len(inactive_df)}）"):
@@ -4207,6 +4228,10 @@ elif menu == "客戶名單":
                                         rerun_customer_workspace()
                                     except CustomerError as exc:
                                         st.error(str(exc))
+                        if not inactive_df.empty:
+                            render_mark_closed(DATABASE_CONFIG, restore_id, refresh_customer_status)
+                    render_closed_customers(DATABASE_CONFIG, customer_entities, refresh_customer_status,
+                                            refresh_recipe_disposition)
 
         with new_customer_tab:
             render_customer_editor("", {col: "" for col in columns})
@@ -4824,12 +4849,16 @@ elif menu == "配方管理":
                     with col_right:
                         is_active = recipe_row_preview.get("生命週期", "active") == "active"
                         if st.button("⏸️ 停用配方" if is_active else "▶️ 恢復配方", key=f"toggle_recipe_btn_tab3_{selected_code}"):
-                            set_recipe_active(DATABASE_CONFIG, selected_code, active=not is_active)
-                            st.session_state.recipe_data_loaded = False
-                            st.session_state["recipe_tab3_toast"] = {
-                                "msg": f"已{'恢復' if not is_active else '停用'}配方 {selected_code}", "icon": "✅"
-                            }
-                            st.rerun()
+                            try:
+                                set_recipe_active(DATABASE_CONFIG, selected_code, active=not is_active)
+                            except RecipeError as exc:
+                                st.error(str(exc))
+                            else:
+                                st.session_state.recipe_data_loaded = False
+                                st.session_state["recipe_tab3_toast"] = {
+                                    "msg": f"已{'恢復' if not is_active else '停用'}配方 {selected_code}", "icon": "✅"
+                                }
+                                st.rerun()
 
                     if st.session_state.get("show_delete_recipe_confirm", False):
                         st.session_state.show_delete_recipe_confirm = False
