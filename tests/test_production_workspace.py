@@ -334,6 +334,28 @@ def test_short_exact_recipe_search_prefers_full_id_and_keeps_draft_inputs(produc
     assert list_production_orders(production_config) == before
 
 
+def test_opening_new_order_defers_history_until_switching_views(production_config, monkeypatch):
+    from utils import production_order_repository
+
+    original = production_order_repository.list_production_orders
+    reads = []
+
+    def read_orders(config, **options):
+        reads.append(options)
+        return original(config, **options)
+
+    monkeypatch.setattr(production_order_repository, "list_production_orders", read_orders)
+    app = workspace_app(production_config).run(timeout=30)
+    assert not app.exception
+    assert reads == []
+
+    app.radio(key="production_order_view").set_value("history").run()
+    assert not app.exception and not app.error
+    assert reads == [{"include_cancelled": True, "include_recipe_snapshot": True}]
+    assert app.session_state.df_order.loc[0, "生產單號"] == "P001"
+    assert app.session_state.df_order.loc[0, "_recipe_snapshot_json"]
+
+
 def test_package_edits_keep_the_draft_layout_and_inputs(production_config, monkeypatch):
     from utils import production_order_repository
 

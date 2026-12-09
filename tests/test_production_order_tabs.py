@@ -56,8 +56,8 @@ def test_initial_production_queries_run_in_parallel_without_duplicate_recipe_loa
     section = source.split('def render_production_order_workspace():', 1)[1]
     section = section.split("# ======== 代工管理分頁 =========", 1)[0]
 
-    assert "ThreadPoolExecutor(max_workers=3)" in section
-    initial_load = section.split("production_data_started_at", 1)[1].split("# ===== 完整初始化庫存", 1)[0]
+    initial_load = section.split("production_data_started_at", 1)[1].split("def load_production_history(", 1)[0]
+    assert "executor.submit(list_recipes, DATABASE_CONFIG)" in initial_load
     assert "executor.submit(customer_display._load)" in initial_load
     assert "list_inventory_movements" not in initial_load
     assert "load_recipe(force_reload=False)" not in section

@@ -39,14 +39,15 @@ def warm_navigation_reads(config, state, menu, customer_display):
                     partial(list_customer_inventory_records, config), partial(customer_display._load),
                 ])
         elif menu == "代工管理":
-            navigation_reads = [
-                partial(customer_display._load),
-                partial(list_outsourcing_events, config, "return"),
-            ]
-            if not state.get("oem_data_loaded", False):
+            navigation_reads = [partial(customer_display._load)]
+            oem_snapshot_ready = state.get("oem_data_loaded", False) and all(
+                key in state for key in ("df_oem", "df_delivery", "df_return", "oem_all_lifecycle_orders")
+            )
+            if not oem_snapshot_ready:
                 navigation_reads.extend([
                     partial(list_outsourcing_orders, config, include_inactive=True),
                     partial(list_outsourcing_events, config, "delivery"),
+                    partial(list_outsourcing_events, config, "return"),
                 ])
         elif menu == "採購管理":
             navigation_reads = [

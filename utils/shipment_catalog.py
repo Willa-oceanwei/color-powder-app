@@ -1,5 +1,6 @@
 """Recipe defaults and explicit shipment-to-product price synchronization."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 
@@ -9,14 +10,37 @@ from .product_repository import (
     ProductError, _document, blank_product, product_from_recipe, save_product,
 )
 from .shipment_repository import ShipmentError, is_blank_price, recent_shipment_price, shipment_price_history
+from .read_cache import cached_read
 from .shipment_codes import display_code_options
 
 
-def shipment_choices(config, customer_id, *, all_recipes=False):
+def _read_catalog_rows(config, query):
     with connect_from_config(config) as conn:
-        masters = _mappings(conn.execute("SELECT p.*,r.lifecycle_status AS recipe_status FROM products p LEFT JOIN recipes r ON r.recipe_id=p.recipe_id ORDER BY p.product_id"))
-        recipes = _mappings(conn.execute("SELECT recipe_id,color,measurement_unit,customer_id FROM recipes WHERE lifecycle_status='active' ORDER BY recipe_id"))
-        powders = _mappings(conn.execute("SELECT colorpowder_id,name,international_code,package FROM color_powders WHERE lifecycle_status='active' ORDER BY colorpowder_id"))
+        return _mappings(conn.execute(query))
+
+
+@cached_read
+def _shipment_catalog_rows(config):
+    # These tables are shared across customers. Keep the normal short-lived
+    # Turso snapshot and fetch their independent result sets concurrently.
+    queries = (
+        """SELECT p.*, r.lifecycle_status AS recipe_status
+           FROM products p LEFT JOIN recipes r ON r.recipe_id=p.recipe_id ORDER BY p.product_id""",
+        """SELECT recipe_id, color, measurement_unit, customer_id FROM recipes
+           WHERE lifecycle_status='active' ORDER BY recipe_id""",
+        """SELECT colorpowder_id, name, international_code, package FROM color_powders
+           WHERE lifecycle_status='active' ORDER BY colorpowder_id""",
+    )
+    if config.backend == "turso":
+        with ThreadPoolExecutor(max_workers=len(queries)) as executor:
+            futures = [executor.submit(_read_catalog_rows, config, query) for query in queries]
+            return tuple(future.result() for future in futures)
+    with connect_from_config(config) as conn:
+        return tuple(_mappings(conn.execute(query)) for query in queries)
+
+
+def shipment_choices(config, customer_id, *, all_recipes=False):
+    masters, recipes, powders = _shipment_catalog_rows(config)
     products = {p["product_id"]: _document(p) for p in masters if customer_id and p["lifecycle_status"] == "active" and (not p["recipe_id"] or p["recipe_status"] == "active")}
     master_codes = {p["product_id"].upper() for p in masters}
     choices = {p["colorpowder_id"]: dict(blank_product(), product_id=p["colorpowder_id"], name=p["name"] or p["international_code"] or p["colorpowder_id"],

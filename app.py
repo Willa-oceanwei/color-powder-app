@@ -5875,57 +5875,63 @@ def render_production_order_workspace():
     # 已移除，直接沿用模組層級的版本即可，行為完全相同。
 
     production_data_started_at = time.perf_counter()
-    production_data_cached = (st.session_state.get("production_data_loaded", False)
-                              and st.session_state.get("production_recipe_ids_version") == 3
-                              and (st.session_state.df_order.empty
-                                   or "_recipe_snapshot_json" in st.session_state.df_order.columns))
+    production_data_cached = (
+        st.session_state.get("production_data_loaded", False)
+        and st.session_state.get("production_recipe_ids_version") == 3
+    )
+    history_future = None
     if not production_data_cached:
-        # 生產單與配方互不相依，首次開頁時並行讀取；後續 widget rerun
-        # 直接沿用 session_state，避免每次輸入或切 tab 都重打兩次 Turso。
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            orders_future = executor.submit(
-                list_production_orders, DATABASE_CONFIG, include_cancelled=True, include_recipe_snapshot=True
-            )
-            recipes_future = executor.submit(list_recipes, DATABASE_CONFIG)
-            if DATABASE_CONFIG.backend == "turso":
-                executor.submit(customer_display._load)
-
         try:
-            df_order = pd.DataFrame(orders_future.result())
-        except Exception as e:
-            st.error(f"❌ 無法從 Turso 載入生產單：{e}")
-            st.stop()
-
-        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+                recipes_future = executor.submit(list_recipes, DATABASE_CONFIG)
+                if st.session_state.get(PRODUCTION_VIEW_KEY, "create") != "create":
+                    history_future = executor.submit(
+                        list_production_orders, DATABASE_CONFIG,
+                        include_cancelled=True, include_recipe_snapshot=True,
+                    )
+                if DATABASE_CONFIG.backend == "turso":
+                    executor.submit(customer_display._load)
             df_recipe = pd.DataFrame(recipes_future.result())
             df_recipe.columns = df_recipe.columns.str.strip()
             df_recipe.fillna("", inplace=True)
-
-            if "配方編號" in df_recipe.columns:
-                df_recipe["配方編號"] = df_recipe["配方編號"].map(clean_powder_id)
-            if "客戶名稱" in df_recipe.columns:
-                df_recipe["客戶名稱"] = df_recipe["客戶名稱"].map(clean_powder_id)
-            if "原始配方" in df_recipe.columns:
-                df_recipe["原始配方"] = df_recipe["原始配方"].map(clean_powder_id)
-        except Exception as e:
-            st.error(f"❌ 從 Turso 讀取配方失敗：{e}")
+            for field in ("配方編號", "客戶名稱", "原始配方"):
+                if field in df_recipe.columns:
+                    df_recipe[field] = df_recipe[field].map(clean_powder_id)
+        except Exception as exc:
+            st.error(f"❌ 無法從 Turso 載入配方：{exc}")
             st.stop()
 
-        if not df_order.empty:
-            df_order = df_order.fillna("").astype(str)
-        st.session_state.df_order = df_order
         st.session_state.df_recipe = df_recipe
         st.session_state.production_data_loaded = True
         st.session_state.production_recipe_ids_version = 3
-        st.session_state.pop("production_orders_need_refresh", None)
+        st.session_state["production_orders_need_refresh"] = True
 
     df_recipe = st.session_state.df_recipe
-    df_order = st.session_state.df_order.copy()
     log_performance(
         "production_initial_data",
         production_data_started_at,
         cached=production_data_cached,
     )
+
+    def load_production_history(prefetched_orders=None):
+        previous = st.session_state.get("df_order")
+        ready = previous is not None and (
+            previous.empty or "_recipe_snapshot_json" in previous.columns
+        )
+        if ready and not st.session_state.get("production_orders_need_refresh"):
+            return previous
+        started_at = time.perf_counter()
+        if prefetched_orders is not None:
+            orders = prefetched_orders.result()
+        else:
+            orders = list_production_orders(
+                DATABASE_CONFIG, include_cancelled=True, include_recipe_snapshot=True,
+            )
+        frame = pd.DataFrame(orders).fillna("").astype(str)
+        st.session_state.df_order = frame
+        st.session_state.pop("production_orders_need_refresh", None)
+        log_performance("production_history_data", started_at)
+        return frame
 
     # ===== 完整初始化庫存（初始 + 進貨 - 已用） =====
     # ===== 庫存計算函式 =====
@@ -6030,7 +6036,7 @@ def render_production_order_workspace():
         
         # === 步驟 3：扣除「起算點 ~ 今天」的生產單用量 ===
         from utils.production_inventory import active_production_orders
-        df_order_hist = active_production_orders(st.session_state.get("df_order", pd.DataFrame()))
+        df_order_hist = active_production_orders(load_production_history())
         if df_order_hist.empty:
             return stock_dict
 
@@ -6168,7 +6174,11 @@ def render_production_order_workspace():
         try:
             orders = pd.DataFrame(list_production_orders(DATABASE_CONFIG, include_cancelled=True))
         except Exception:
-            orders = st.session_state.df_order
+            try:
+                orders = load_production_history()
+            except Exception as exc:
+                st.error(f"❌ 無法從 Turso 載入生產單：{exc}")
+                st.stop()
 
         if "生產單號" in orders.columns:
             for raw_id in orders["生產單號"].astype(str):
@@ -6332,18 +6342,19 @@ def render_production_order_workspace():
         horizontal=True, key=PRODUCTION_VIEW_KEY, label_visibility="collapsed",
     )
     retain_production_widgets(st.session_state, production_view)
-    if production_view != "create" and st.session_state.get("production_orders_need_refresh"):
+    if production_view != "create":
         try:
-            latest_orders = list_production_orders(
-                DATABASE_CONFIG, include_cancelled=True, include_recipe_snapshot=True,
-            )
-        except Exception:
-            logging.exception("Could not refresh production orders after saving")
+            df_order = load_production_history(history_future).copy()
+        except Exception as exc:
+            previous_orders = st.session_state.get("df_order")
+            if previous_orders is None or (
+                not previous_orders.empty and "_recipe_snapshot_json" not in previous_orders.columns
+            ):
+                st.error(f"❌ 無法從 Turso 載入生產單：{exc}")
+                st.stop()
+            logging.exception("Could not refresh production orders")
             st.warning("生產單清單暫時無法更新，目前顯示上次載入的資料。")
-        else:
-            df_order = pd.DataFrame(latest_orders).fillna("").astype(str)
-            st.session_state.df_order = df_order
-            st.session_state.pop("production_orders_need_refresh", None)
+            df_order = previous_orders.copy()
     # ============================================================
     # Tab 1: 生產單建立
     # ============================================================
@@ -6627,7 +6638,11 @@ def render_production_order_workspace():
             stock_notice = st.container()
             if should_recalc_stock:
                 with stock_notice:
-                    st.session_state["last_final_stock"] = calculate_current_stock()
+                    try:
+                        st.session_state["last_final_stock"] = calculate_current_stock()
+                    except Exception as exc:
+                        st.error(f"❌ 無法從 Turso 載入生產單：{exc}")
+                        st.stop()
                 st.session_state["stock_calc_time"] = now
             log_performance(
                 "production_stock_calculation",
