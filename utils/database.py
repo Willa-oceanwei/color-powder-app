@@ -24,7 +24,7 @@ from typing import Any, Protocol
 from .read_cache import invalidate_read_cache
 
 DEFAULT_DB_PATH = Path("data/colorpowder.db")
-SCHEMA_VERSION = 39
+SCHEMA_VERSION = 40
 LOGGER = logging.getLogger(__name__)
 MAIN_TABLES = {
     "recipe_code_reviews",
@@ -47,6 +47,7 @@ MAIN_TABLES = {
     "inventory_movements",
     "purchase_orders", "purchase_shipments", "supplier_item_codes",
     "purchase_company_stamps", "purchase_order_stamps",
+    "customer_closures", "customer_recipe_dispositions",
     "recipes",
     "recipe_components",
     "production_orders",
@@ -490,6 +491,27 @@ CREATE TABLE IF NOT EXISTS purchase_order_stamps (
 """
 
 
+CUSTOMER_CLOSURE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS customer_closures (
+    customer_id TEXT PRIMARY KEY REFERENCES customers(customer_id),
+    closed_on TEXT NOT NULL,
+    note TEXT NOT NULL,
+    reopened_at TEXT
+);
+CREATE TABLE IF NOT EXISTS customer_recipe_dispositions (
+    source_customer_id TEXT NOT NULL REFERENCES customers(customer_id),
+    recipe_id TEXT NOT NULL REFERENCES recipes(recipe_id) ON UPDATE CASCADE,
+    original_recipe_code TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('archive','reference','transfer')),
+    target_customer_id TEXT REFERENCES customers(customer_id),
+    target_recipe_id TEXT REFERENCES recipes(recipe_id) ON UPDATE CASCADE,
+    effective_on TEXT NOT NULL,
+    note TEXT NOT NULL,
+    PRIMARY KEY(source_customer_id, recipe_id)
+);
+"""
+
+
 def _initialize_schema(conn: SqlExecutor) -> None:
     """Create/validate the current schema on an open SQLite-compatible connection."""
     # Metadata-only upgrades must not rerun old business-data backfills.
@@ -504,9 +526,10 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         "production_order_inventory_recoveries", "sales_returns",
         "purchase_orders", "purchase_shipments", "supplier_item_codes",
         "purchase_company_stamps", "purchase_order_stamps",
+        "customer_closures", "customer_recipe_dispositions",
     }
     if (health is not None
-            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38)
+            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38, 39)
                  or (health.schema_version == SCHEMA_VERSION
                      and not metadata_tables.issubset(health.existing_tables)))
             and (MAIN_TABLES - metadata_tables).issubset(health.existing_tables)
@@ -517,6 +540,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         _execute_script(conn, PRODUCTION_ORDER_HISTORY_PREVIEW_SCHEMA)
         _execute_script(conn, SALES_RETURN_SCHEMA)
         _execute_script(conn, PURCHASE_SCHEMA)
+        _execute_script(conn, CUSTOMER_CLOSURE_SCHEMA)
         conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                      (SCHEMA_VERSION, utc_now_iso()))
         return
@@ -1259,6 +1283,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
     _execute_script(conn, PRODUCTION_ORDER_HISTORY_PREVIEW_SCHEMA)
     _execute_script(conn, SALES_RETURN_SCHEMA)
     _execute_script(conn, PURCHASE_SCHEMA)
+    _execute_script(conn, CUSTOMER_CLOSURE_SCHEMA)
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
         (SCHEMA_VERSION, utc_now_iso()),

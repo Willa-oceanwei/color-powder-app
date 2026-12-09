@@ -340,9 +340,9 @@ def save_shipment(config, document, *, sync_products=False, fill_missing_contact
         header["signed_returned"] = _signed_returned(json.loads(existing["payload_json"]), old_items) if existing else False
         try:
             if not existing or header["customer_id"] != existing["customer_id"]:
-                require_current_customer_code(conn, header["customer_id"])
+                require_current_customer_code(conn, header["customer_id"], allow_closed=False)
             if not existing or header.get("recipient_id", "") != json.loads(existing["payload_json"]).get("recipient_id", ""):
-                require_current_customer_code(conn, header.get("recipient_id", ""))
+                require_current_customer_code(conn, header.get("recipient_id", ""), allow_closed=False)
         except CustomerError as error:
             raise ShipmentError(str(error)) from error
         if existing:
