@@ -240,18 +240,39 @@ def _recipe_sheet_payload(entity: dict[str, Any], components: list[dict[str, Any
 
 @cached_read
 def list_recipes(config: DatabaseConfig, *, include_inactive: bool = False) -> list[dict[str, str]]:
+    # A single round trip returns native SQLite values and carries recipe
+    # metadata only once, even when a recipe has several component rows.
+    recipe_fields = (
+        "color customer_id customer_name recipe_category status original_recipe powder_category "
+        "measurement_unit pantone_code oem_multiplier ratio1 ratio2 ratio3 net_weight net_weight_unit "
+        "total_category important_notice notes sheet_created_at lifecycle_status deleted_at delete_reason"
+    ).split()
+    fields = ", ".join(recipe_fields)
+    empty_fields = ", ".join(["NULL"] * len(recipe_fields))
+    where = "" if include_inactive else "WHERE r.lifecycle_status='active'"
     with connect_from_config(config) as conn:
-        where = "" if include_inactive else "WHERE lifecycle_status='active'"
-        recipes = _mappings(conn.execute(f"SELECT * FROM recipes {where} ORDER BY recipe_id"))
-        components = _mappings(conn.execute(
-            "SELECT recipe_id, position, colorpowder_id, weight FROM recipe_components ORDER BY recipe_id, position"
-        ))
-    by_recipe: dict[str, list[dict[str, Any]]] = {}
-    for component in components:
-        by_recipe.setdefault(str(component["recipe_id"]), []).append(component)
+        rows = conn.execute(f"""
+            SELECT r.recipe_id, NULL AS position, NULL AS colorpowder_id, NULL AS weight, {fields}
+            FROM recipes AS r {where}
+            UNION ALL
+            SELECT c.recipe_id, c.position, c.colorpowder_id, c.weight, {empty_fields}
+            FROM recipe_components AS c
+            JOIN recipes AS r ON r.recipe_id=c.recipe_id {where}
+            ORDER BY recipe_id, position
+        """).fetchall()
+    recipes = {}
+    by_recipe = {}
+    for row in rows:
+        recipe_id, position, powder_id, weight = row[:4]
+        if position is None:
+            recipes[recipe_id] = {"recipe_id": recipe_id, **dict(zip(recipe_fields, row[4:]))}
+        else:
+            by_recipe.setdefault(recipe_id, []).append({
+                "position": position, "colorpowder_id": powder_id, "weight": weight,
+            })
     return [
-        _recipe_sheet_payload(entity, by_recipe.get(str(entity["recipe_id"]), []))
-        for entity in recipes
+        _recipe_sheet_payload(entity, by_recipe.get(recipe_id, []))
+        for recipe_id, entity in recipes.items()
     ]
 
 
