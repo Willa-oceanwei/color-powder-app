@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
-from .read_cache import cached_read
+from .read_cache import cached_read, invalidate_read_cache
 from .database import DatabaseConfig, connect_from_config, enqueue_sheet_sync, utc_now_iso
 
 CONTACT_FIELDS = {"address": "地址", "phone": "電話", "fax": "傳真", "contact": "聯絡人", "tax_id": "統一編號"}
@@ -89,8 +90,11 @@ def list_customers(config: DatabaseConfig, *, include_inactive: bool = False) ->
     with connect_from_config(config) as conn:
         where = "" if include_inactive else "WHERE lifecycle_status='active'"
         return _mappings(conn.execute(
-            f"""SELECT customer_id, name, short_name, notes, address, phone, fax, contact, tax_id, lifecycle_status, deleted_at, delete_reason,
-                       version, updated_at, last_synced_at FROM customers {where} ORDER BY customer_id"""
+            f"""SELECT c.customer_id, name, short_name, notes, address, phone, fax, contact, tax_id, lifecycle_status, deleted_at, delete_reason,
+                       version, updated_at, last_synced_at, closure.closed_on, closure.note AS closure_note
+                FROM customers AS c LEFT JOIN customer_closures AS closure
+                ON closure.customer_id=c.customer_id AND closure.reopened_at IS NULL
+                {where} ORDER BY c.customer_id"""
         ))
 
 
@@ -141,10 +145,22 @@ def create_customer(config: DatabaseConfig, data: CustomerInput) -> dict[str, An
         return entity
 
 
-def require_current_customer_code(conn, customer_id: str) -> None:
+def require_current_customer_code(conn, customer_id: str, *, allow_closed: bool = True) -> None:
     """Reject a known retired code without rejecting legacy unknown references."""
     code = str(customer_id or "").strip()
-    if not code or _mapping(conn.execute("SELECT 1 FROM customers WHERE customer_id=?", (code,))):
+    if not code:
+        return
+    if allow_closed:
+        known = conn.execute("SELECT 1 FROM customers WHERE customer_id=?", (code,)).fetchone()
+    else:
+        known = conn.execute(
+            """SELECT closure.closed_on FROM customers AS c LEFT JOIN customer_closures AS closure
+               ON closure.customer_id=c.customer_id AND closure.reopened_at IS NULL WHERE c.customer_id=?""",
+            (code,),
+        ).fetchone()
+        if known and known[0]:
+            raise CustomerError(f"客戶 {code} 已停業，請選擇其他客戶")
+    if known is not None:
         return
     event = _mapping(conn.execute(
         """SELECT operation FROM sync_outbox WHERE sheet_name='客戶名單' AND row_key=?
@@ -168,6 +184,9 @@ def _rename_customer_links(conn, old_id: str, new_id: str, now: str) -> None:
         tuple(parent[column] for column in columns),
     )
     conn.execute("UPDATE customer_aliases SET customer_id=? WHERE customer_id=?", (new_id, old_id))
+    conn.execute("UPDATE customer_closures SET customer_id=? WHERE customer_id=?", (new_id, old_id))
+    conn.execute("UPDATE customer_recipe_dispositions SET source_customer_id=? WHERE source_customer_id=?", (new_id, old_id))
+    conn.execute("UPDATE customer_recipe_dispositions SET target_customer_id=? WHERE target_customer_id=?", (new_id, old_id))
     for table in ("scheduled_quotes", "receipt_batches"):
         conn.execute(
             f"UPDATE {table} SET customer_id=?,version=version+1,updated_at=? WHERE customer_id=?",
@@ -309,8 +328,13 @@ def update_customer(
         return entity
 
 
-def set_customer_active(config: DatabaseConfig, customer_id: str, *, active: bool, reason: str = "") -> dict[str, Any]:
+def set_customer_active(config: DatabaseConfig, customer_id: str, *, active: bool, reason: str = "",
+                        closed_on: date | None = None, closure_note: str = "") -> dict[str, Any]:
     customer_id, now = str(customer_id or "").strip(), utc_now_iso()
+    if closed_on is not None:
+        if active or type(closed_on) is not date:
+            raise CustomerError("請填寫有效的停業日期")
+        reason = "停業"
     if not active and not str(reason or "").strip():
         raise CustomerError("請輸入停用原因")
     with connect_from_config(config) as conn:
@@ -321,12 +345,23 @@ def set_customer_active(config: DatabaseConfig, customer_id: str, *, active: boo
                         version=version+1,updated_at=? WHERE customer_id=?""",
                      ("active" if active else "inactive", None if active else now,
                       None if active else str(reason).strip(), now, customer_id))
+        if closed_on is not None:
+            conn.execute(
+                """INSERT INTO customer_closures(customer_id,closed_on,note,reopened_at) VALUES (?,?,?,NULL)
+                   ON CONFLICT(customer_id) DO UPDATE SET closed_on=excluded.closed_on,
+                       note=excluded.note,reopened_at=NULL""",
+                (customer_id, closed_on.isoformat(), closure_note.strip()),
+            )
+        if active:
+            conn.execute("UPDATE customer_closures SET reopened_at=? WHERE customer_id=? AND reopened_at IS NULL",
+                         (now, customer_id))
         entity = _mapping(conn.execute("SELECT * FROM customers WHERE customer_id=?", (customer_id,)))
         enqueue_sheet_sync(conn, sheet_name="客戶名單", row_key=customer_id,
                            operation="update" if active else "delete",
                            payload=customer_sheet_payload(entity) if active else None,
                            entity_version=int(entity["version"]))
-        return entity
+    invalidate_read_cache(config)
+    return entity
 
 
 
