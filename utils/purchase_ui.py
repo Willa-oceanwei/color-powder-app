@@ -11,8 +11,9 @@ import streamlit as st
 from .inventory_repository import is_carwash_transfer_inventory_movement
 from .purchase_pdf import purchase_pdf
 from .purchase_repository import (
-    COMPANIES, PURCHASE_SYNC_PREFIX, UNITS, PurchaseError, create_order, list_item_codes,
-    order_status, receive_shipment, register_shipment, remaining_quantities, save_item_code,
+    COMPANIES, PURCHASE_SYNC_PREFIX, UNITS, PurchaseError, companies_with_stamps, create_order,
+    list_item_codes, order_stamp, order_status, receive_shipment, register_shipment,
+    remaining_quantities, save_company_stamp, save_item_code,
 )
 from .supplier_repository import list_suppliers
 
@@ -32,10 +33,18 @@ def _supplier_select(config, key):
                         format_func=lambda code: f"{code}｜{suppliers[code]}", key=key)
 
 
-def _download(order, key):
+def _download(config, order, key):
+    try:
+        stamp = order_stamp(config, order["id"])
+    except Exception:
+        logging.exception("Could not load purchase order stamp")
+        st.error("暫時無法確認採購單的章圖，請稍後再匯出 PDF。")
+        return
     show_prices = st.toggle("顯示單價與金額", key=f"{key}_prices")
     suffix = "含價格" if show_prices else "不含價格"
-    st.download_button("下載採購單 PDF", purchase_pdf(order, show_prices),
+    if stamp is None:
+        st.caption("這張採購單開立時未設定確認章。")
+    st.download_button("下載採購單 PDF", purchase_pdf(order, show_prices, stamp_png=stamp),
                        file_name=f"採購單-{order['number']}-{suffix}.pdf", mime="application/pdf",
                        key=f"{key}_download", on_click="ignore")
 
@@ -74,7 +83,34 @@ def render_order_form(config, orders):
     saved = next((order for order in orders if order["id"] == st.session_state.get("po_saved")), None)
     if saved:
         st.success(f"已儲存採購單 {saved['number']}")
-        _download(saved, f"po_new_{saved['id']}")
+        _download(config, saved, f"po_new_{saved['id']}")
+    _render_stamp_settings(config)
+
+
+def _render_stamp_settings(config):
+    with st.expander("確認章設定"):
+        try:
+            configured = companies_with_stamps(config)
+        except Exception:
+            logging.exception("Could not load purchase company stamp settings")
+            st.error("暫時無法載入確認章設定，請稍後再試。")
+            return
+        for company in COMPANIES:
+            status = "已存章圖" if company in configured else "尚未設定"
+            st.caption(f"{company}｜{status}")
+        with st.form("po_stamp_settings"):
+            company = st.selectbox("確認章所屬公司", COMPANIES, index=None, placeholder="選擇公司抬頭")
+            image = st.file_uploader("確認章圖片", type=["png", "jpg", "jpeg"],
+                                     help="單張最多 3 MB，建議使用透明背景的 PNG。")
+            st.caption("新開的採購單會沿用開立當時的章圖。")
+            if st.form_submit_button("儲存確認章"):
+                try:
+                    save_company_stamp(config, company, image.getvalue() if image else b"")
+                except PurchaseError as exc:
+                    st.error(str(exc))
+                else:
+                    st.toast(f"已儲存 {company} 的確認章")
+                    st.rerun()
 
 
 def render_code_mapping(config):
@@ -157,7 +193,7 @@ def _render_order_detail(config, order):
         "品名及規格": item["name"], "單位": item["unit"], "採購數量": item["quantity"],
         "已出貨": str(Decimal(item["quantity"]) - rest), "待出貨": str(rest),
     } for item, rest in zip(order["items"], remaining)], hide_index=True, use_container_width=True)
-    _download(order, f"po_history_{order['id']}")
+    _download(config, order, f"po_history_{order['id']}")
     if order["shipments"]:
         st.dataframe([{
             "批次": shipment["id"][:8], "出貨日期": shipment["date"],

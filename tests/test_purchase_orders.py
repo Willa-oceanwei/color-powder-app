@@ -1,15 +1,19 @@
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from io import BytesIO
 
+from PIL import Image
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from utils.database import DatabaseConfig, connect_from_config, initialize_database
+from utils.database import DatabaseConfig, connect_from_config, database_health_check, initialize_database
 from utils.inventory_repository import list_inventory_movements
+from utils.purchase_pdf import purchase_pdf
 from utils.read_cache import invalidate_read_cache
 from utils.purchase_repository import (
-    COMPANIES, PurchaseError, create_order, list_item_codes, list_orders, order_status,
-    receive_shipment, register_shipment, remaining_quantities, save_item_code,
+    COMPANIES, PurchaseError, companies_with_stamps, create_order, list_item_codes, list_orders,
+    order_stamp, order_status, receive_shipment, register_shipment, remaining_quantities,
+    save_company_stamp, save_item_code,
 )
 
 
@@ -80,13 +84,67 @@ def test_upgrade_v37_preserves_phone_receipts(config):
     with connect_from_config(config) as conn:
         conn.execute("DELETE FROM schema_migrations WHERE version >= 37")
         conn.execute("INSERT INTO schema_migrations VALUES (37, 'now')")
-        for table in ("purchase_shipments", "purchase_orders", "supplier_item_codes"):
+        for table in ("purchase_order_stamps", "purchase_company_stamps", "purchase_shipments",
+                      "purchase_orders", "supplier_item_codes"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("UPDATE suppliers SET notes='既有資料' WHERE supplier_id='S1'")
     initialize_database(config.path)
     with connect_from_config(config) as conn:
         assert conn.execute("SELECT notes FROM suppliers WHERE supplier_id='S1'").fetchone()[0] == "既有資料"
     assert list_orders(config) == []
+
+
+def _stamp_png(color):
+    output = BytesIO()
+    Image.new("RGBA", (80, 50), color).save(output, format="PNG")
+    return output.getvalue()
+
+
+def test_company_stamps_are_bound_to_the_order_at_creation(config):
+    rows = [{"supplier_code": "403B", "name": "色粉", "quantity": 2, "unit": "kg", "price": 5}]
+    company_a, company_b = COMPANIES
+    create_order(config, "before", "PO-0", company_a, "S1", "2026-12-01", "", rows)
+    red = _stamp_png((255, 0, 0, 180))
+    blue = _stamp_png((0, 0, 255, 220))
+    save_company_stamp(config, company_a, red)
+    save_company_stamp(config, company_b, blue)
+    assert companies_with_stamps(config) == set(COMPANIES)
+    create_order(config, "first", "PO-1", company_a, "S1", "2026-12-02", "", rows)
+    create_order(config, "second", "PO-2", company_b, "S1", "2026-12-02", "", rows)
+
+    def pixel(order_id):
+        with Image.open(BytesIO(order_stamp(config, order_id))) as saved:
+            return saved.getpixel((0, 0))
+
+    assert pixel("first") == (255, 0, 0, 180)
+    assert pixel("second") == (0, 0, 255, 220)
+    assert order_stamp(config, "before") is None
+    old_stamp = order_stamp(config, "first")
+    save_company_stamp(config, company_a, blue)
+    create_order(config, "first", "PO-1", company_a, "S1", "2026-12-02", "", rows)
+    create_order(config, "third", "PO-3", company_a, "S1", "2026-12-03", "", rows)
+    assert order_stamp(config, "first") == old_stamp
+    assert pixel("third") == (0, 0, 255, 220)
+    with pytest.raises(PurchaseError, match="無法讀取圖片"):
+        save_company_stamp(config, company_a, b"bad image")
+    order = next(order for order in list_orders(config) if order["id"] == "first")
+    assert b"/Subtype /Image" not in purchase_pdf(order, True)
+    for show_prices in (False, True):
+        assert b"/Subtype /Image" in purchase_pdf(order, show_prices, stamp_png=old_stamp)
+
+
+def test_upgrade_v38_preserves_purchase_orders_without_imprinting_a_new_stamp(config):
+    add_order(config)
+    with connect_from_config(config) as conn:
+        conn.execute("DELETE FROM schema_migrations WHERE version >= 38")
+        conn.execute("INSERT INTO schema_migrations VALUES (38, 'now')")
+        conn.execute("DROP TABLE purchase_order_stamps")
+        conn.execute("DROP TABLE purchase_company_stamps")
+    initialize_database(config.path)
+    assert database_health_check(config).schema_version == 39
+    assert list_orders(config)[0]["id"] == "order"
+    save_company_stamp(config, COMPANIES[0], _stamp_png((255, 0, 0, 255)))
+    assert order_stamp(config, "order") is None
 
 
 def test_concurrent_shipments_cannot_exceed_order_quantity(config):

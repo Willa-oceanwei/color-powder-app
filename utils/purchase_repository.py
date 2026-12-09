@@ -2,7 +2,10 @@
 
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from io import BytesIO
 import json
+
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .database import connect_from_config
 from .inventory_repository import InventoryError, insert_inventory_movement
@@ -10,6 +13,7 @@ from .inventory_repository import InventoryError, insert_inventory_movement
 COMPANIES = ("佳咊實業有限公司", "加舜企業有限公司")
 PURCHASE_SYNC_PREFIX = "purchase-"
 UNITS = ("g", "kg")
+MAX_STAMP_UPLOAD_BYTES = 3 * 1024 * 1024
 
 
 class PurchaseError(ValueError):
@@ -62,6 +66,49 @@ def save_item_code(config, supplier_id, supplier_code, powder_id):
         )
 
 
+def companies_with_stamps(config):
+    with connect_from_config(config) as conn:
+        return {row[0] for row in conn.execute("SELECT DISTINCT company FROM purchase_company_stamps").fetchall()}
+
+
+def save_company_stamp(config, company, data):
+    if company not in COMPANIES:
+        raise PurchaseError("請選擇確認章所屬的開單公司")
+    if not data or len(data) > MAX_STAMP_UPLOAD_BYTES:
+        raise PurchaseError("請上傳 3 MB 以內的 PNG 或 JPG 圖片")
+    try:
+        with Image.open(BytesIO(data), formats=("PNG", "JPEG")) as source:
+            if source.width * source.height > 16_000_000 or getattr(source, "is_animated", False):
+                raise PurchaseError("確認章須為單張圖片，且尺寸不可超過 1,600 萬像素")
+            image = ImageOps.exif_transpose(source).convert("RGBA")
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError) as exc:
+        raise PurchaseError("無法讀取圖片，請選擇有效的 PNG 或 JPG 檔") from exc
+    image.thumbnail((500, 500), Image.Resampling.LANCZOS)
+    image.info.clear()
+    png = BytesIO()
+    image.save(png, format="PNG", optimize=True)
+    normalized = png.getvalue()
+    with connect_from_config(config) as conn:
+        conn.execute(
+            """INSERT INTO purchase_company_stamps(company, image_png)
+               SELECT ?, ? WHERE ? IS NOT (
+                   SELECT image_png FROM purchase_company_stamps WHERE company=? ORDER BY id DESC LIMIT 1
+               )""",
+            (company, normalized, normalized, company),
+        )
+
+
+def order_stamp(config, order_id):
+    with connect_from_config(config) as conn:
+        stored = conn.execute(
+            """SELECT stamp.image_png FROM purchase_order_stamps AS ref
+               JOIN purchase_company_stamps AS stamp ON stamp.id=ref.stamp_id
+               WHERE ref.order_id=?""",
+            (order_id,),
+        ).fetchone()
+    return bytes(stored[0]) if stored else None
+
+
 def create_order(config, order_id, number, company, supplier_id, order_date, notes, rows):
     number = number.strip()
     if not number or not supplier_id or company not in COMPANIES:
@@ -99,6 +146,12 @@ def create_order(config, order_id, number, company, supplier_id, order_date, not
             existing = conn.execute("SELECT id FROM purchase_orders WHERE order_number=?", (number,)).fetchone()
             if existing is None or existing[0] != order_id:
                 raise PurchaseError("採購單號已存在")
+            return
+        conn.execute(
+            """INSERT INTO purchase_order_stamps(order_id, stamp_id)
+               SELECT ?, id FROM purchase_company_stamps WHERE company=? ORDER BY id DESC LIMIT 1""",
+            (order_id, company),
+        )
 
 
 def _order(row):

@@ -11,12 +11,12 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import Image, LongTable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from .accounting_export import _company_pdf_font
 
 
-def purchase_pdf(order, show_prices):
+def purchase_pdf(order, show_prices, *, stamp_png=None):
     output = BytesIO()
     ink = colors.HexColor("#17283A")
     muted = colors.HexColor("#47596B")
@@ -37,15 +37,33 @@ def purchase_pdf(order, show_prices):
 
     document = SimpleDocTemplate(output, pagesize=A4, leftMargin=44, rightMargin=44,
                                  topMargin=45, bottomMargin=47, title=f"採購單 {order['number']}")
-    story = [
+    header = [
         cell(order["company"], company_style),
         cell("採購單", title_style),
         Spacer(1, 12),
         cell(f"採購單號　{order['number']}"),
         cell(f"採購日期　{order['date']}"),
         cell(f"供應商　{order['supplier_name']}"),
-        Spacer(1, 20),
     ]
+    if stamp_png:
+        stamp = Image(BytesIO(stamp_png), mask="auto", hAlign="RIGHT")
+        scale = min(84 / stamp.imageWidth, 76 / stamp.imageHeight)
+        stamp.drawWidth = stamp.imageWidth * scale
+        stamp.drawHeight = stamp.imageHeight * scale
+        header_table = Table([[header, [cell("確認章", right), Spacer(1, 4), stamp]]],
+                             colWidths=[395, 100], hAlign="LEFT")
+        header_table.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ]))
+        story = [header_table]
+    else:
+        story = header
+    story.append(Spacer(1, 20))
     headings = ["項次", "供應商料號", "品名及規格", "數量", "單位"]
     widths = [40, 108, 226, 72, 49]
     if show_prices:
