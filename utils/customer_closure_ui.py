@@ -31,12 +31,14 @@ def render_mark_closed(config, customer_id, on_change):
 
 def render_closed_customers(config, customers, on_status_change, on_recipe_change):
     closed = [customer for customer in customers if customer.get("closed_on")]
-    with st.expander(f"已停業客戶（{len(closed)}）"):
+    expanded = bool(st.session_state.get("customer_closed_selection") or st.session_state.get("customer_closed_search"))
+    with st.expander(f"已停業客戶（{len(closed)}）", expanded=expanded):
         if not closed:
             st.info("目前沒有已標記停業的客戶。")
             return
         names = {row["customer_id"]: f"{row['customer_id']} · {customer_display_name(row)}" for row in closed}
-        query = st.text_input("搜尋已停業客戶", placeholder="輸入編號、全名或簡稱").strip().casefold()
+        query = st.text_input("搜尋已停業客戶", placeholder="輸入編號、全名或簡稱",
+                              key="customer_closed_search").strip().casefold()
         matches = {row["customer_id"]: row for row in closed if not query or any(
             query in str(row.get(field) or "").casefold()
             for field in ("customer_id", "name", "short_name")
