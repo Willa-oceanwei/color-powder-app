@@ -334,6 +334,17 @@ def test_short_exact_recipe_search_prefers_full_id_and_keeps_draft_inputs(produc
     assert list_production_orders(production_config) == before
 
 
+def test_empty_recipe_database_keeps_the_production_workspace_usable(tmp_path):
+    config = DatabaseConfig(backend="sqlite", path=tmp_path / "empty-production.db")
+    initialize_database(config.path)
+    app = workspace_app(config).run(timeout=30)
+    assert not app.exception and not app.error
+    app.text_input(key="search_text_tab1").set_value("MISSING").run()
+    assert not app.exception and not app.error
+    app.radio(key="production_order_view").set_value("history").run()
+    assert not app.exception and not app.error
+
+
 def test_opening_new_order_defers_history_until_switching_views(production_config, monkeypatch):
     from utils import production_order_repository
 

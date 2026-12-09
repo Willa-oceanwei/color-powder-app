@@ -5884,8 +5884,9 @@ def render_production_order_workspace():
                     )
                 if DATABASE_CONFIG.backend == "turso":
                     executor.submit(customer_display._load)
-            df_recipe = pd.DataFrame(recipes_future.result())
-            df_recipe.columns = df_recipe.columns.str.strip()
+            df_recipe = pd.DataFrame(recipes_future.result()).rename(columns=str.strip)
+            if df_recipe.empty:
+                df_recipe = pd.DataFrame(columns=["配方編號", "客戶名稱", "顏色", "配方類別", "狀態", "原始配方"])
             df_recipe.fillna("", inplace=True)
             for field in ("配方編號", "客戶名稱", "原始配方"):
                 if field in df_recipe.columns:
