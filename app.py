@@ -5267,7 +5267,7 @@ elif menu == "配方管理":
             new_powder = clean_powder_id(new_powder_input)
             preview_key = (old_powder, new_powder, replacement_date.isoformat())
             all_powder_ids = {
-                clean_powder_id(item.get("colorpowder_id", "")) for item in powder_entities
+                clean_powder_id(item.get("colorpowder_id", "")) for item in recipe_powder_entities
             }
 
             if st.button("🔍 檢查受影響配方", key="check_powder_replacement"):
