@@ -1,6 +1,9 @@
 from datetime import date
+from pathlib import Path
+from textwrap import dedent
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
 from utils.color_powder_repository import ColorPowderInput, create_color_powder, list_color_powders
 from utils.database import DatabaseConfig, connect, initialize_database
@@ -18,6 +21,43 @@ def config_for(tmp_path):
     path = tmp_path / "powder-replacement.db"
     initialize_database(path)
     return path, DatabaseConfig(backend="sqlite", path=path)
+
+
+def test_replacement_preview_uses_recipe_workspace_powder_snapshot(tmp_path):
+    _, config = config_for(tmp_path)
+    for powder_id in ("P-OLD", "P-NEW"):
+        create_color_powder(config, ColorPowderInput(powder_id))
+    create_recipe(config, {"配方編號": "R01", "色粉編號1": "P-OLD", "色粉重量1": "1"})
+
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "app.py").read_text(encoding="utf-8")
+    section = source.split("        with subtab_replace:", 1)[1].split(
+        '        if st.session_state.get("_tab4_need_rerun"', 1
+    )[0]
+    app = AppTest.from_string(f'''
+import sys
+sys.path.insert(0, {str(root)!r})
+from pathlib import Path
+import pandas as pd
+import streamlit as st
+from utils.customer_display import CustomerDisplay
+from utils.database import DatabaseConfig
+from utils.recipe_page_data import load_recipe_powders
+from utils.recipe_repository import find_recipes_using_color_powder, normalize_color_powder_id
+DATABASE_CONFIG = DatabaseConfig("sqlite", Path({str(config.path)!r}))
+customer_display = CustomerDisplay(DATABASE_CONFIG)
+clean_powder_id = normalize_color_powder_id
+recipe_powder_entities = load_recipe_powders(DATABASE_CONFIG, st.session_state)
+{dedent(section)}
+''').run(timeout=20)
+
+    assert not app.exception
+    app.text_input(key="replace_old_powder_id").set_value("P-OLD")
+    app.text_input(key="replace_new_powder_id").set_value("P-NEW")
+    app.button(key="check_powder_replacement").click().run(timeout=20)
+    assert not app.exception and not app.error
+    assert app.dataframe[0].value["配方編號"].tolist() == ["R01"]
+    assert list_recipes(config)[0]["色粉編號1"] == "P-OLD"
 
 
 def test_preview_and_atomic_replacement_only_change_current_recipes(tmp_path):
