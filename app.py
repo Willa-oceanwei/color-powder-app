@@ -5847,6 +5847,10 @@ def render_production_order_workspace():
     div.block-container {
         padding-top: 5px;
     }
+    [data-testid="stApp"]:is([data-test-script-state="running"], [data-test-script-state="rerunRequested"])
+    :is(.st-key-production_order_view label, .st-key-production_order_details [role="tablist"] button) {
+        cursor: wait;
+    }
     </style>
     """, unsafe_allow_html=True)
     
@@ -6289,6 +6293,28 @@ def render_production_order_workspace():
               }
             }, true);
             parentWindow.__productionClearPointerBound = true;
+          }
+
+          if (!parentWindow.__productionNavigationGuardBound) {
+            const doc = parentWindow.document;
+            const navigation = ".st-key-production_order_view, .st-key-production_order_details [role='tablist']";
+            const activationKeys = new Set(["Enter", " ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+
+            function guardProductionNavigation(event) {
+              // Keep the mounted view in place until Streamlit finishes the current run.
+              // Programmatic clicks still restore the saved tab or open a search result.
+              if (!event.isTrusted || !(event.target instanceof parentWindow.Element)
+                  || !event.target.closest(navigation)
+                  || (event.type === "keydown" && !activationKeys.has(event.key))) return;
+              const scriptState = doc.querySelector('[data-testid="stApp"]')?.dataset.testScriptState;
+              if (scriptState === "running" || scriptState === "rerunRequested") {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+              }
+            }
+            doc.addEventListener("click", guardProductionNavigation, true);
+            doc.addEventListener("keydown", guardProductionNavigation, true);
+            parentWindow.__productionNavigationGuardBound = true;
           }
 
           function bindTabGroup(storageKey, tabTexts) {
