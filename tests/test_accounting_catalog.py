@@ -335,10 +335,12 @@ render_shipment_management(DatabaseConfig(backend="sqlite",path=Path({str(config
     app.button(key="shipment_new").click().run()
     prefix = f"shipment_{app.session_state['shipment_epoch']}_"
     app.selectbox(key=prefix + "customer_picker").set_value("C01").run()
-    warm = len(calls)
+    before_items = len(calls)
+    assert "shipment_choices" not in calls and "shipment_price_history" not in calls
     next(w for w in app.text_input if w.label == "送貨地址").set_value("送貨地址").run()
     app.text_area(key=prefix + "notes").set_value("備註").run()
     app.selectbox(key=prefix + "tax_rate").set_value(0).run()
+    assert len(calls) == before_items
     app.session_state[prefix + "items"] = {"edited_rows": {}, "deleted_rows": [], "added_rows": [
         {"貨品編號": "R1", "數量": 2.0}, {"貨品編號": "R2", "數量": 1.0}]}
     app.run()
@@ -348,9 +350,10 @@ render_shipment_management(DatabaseConfig(backend="sqlite",path=Path({str(config
     import json
     columns = json.loads(app.dataframe[0].proto.columns)
     assert all(not columns[key].get('disabled', False) for key in ('貨品編號', '品名', '單位', '採購單號', '附註說明'))
-    assert len(calls) == warm
+    assert calls.count("shipment_choices") == calls.count("shipment_price_history") == 1
+    after_items = len(calls)
     app.button(key="shipment_reload_data").click().run()
-    assert len(calls) > warm and len(app.session_state["shipment_draft"]["items"]) == 2
+    assert len(calls) > after_items and len(app.session_state["shipment_draft"]["items"]) == 2
 
 
 def test_product_recipe_ui_and_hidden_old_fields(config):

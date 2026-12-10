@@ -2015,12 +2015,16 @@ def render_oem_status_cards(df, df_order=None, show_preview=False):
 
     # ===== 卡片網格：改用 st.columns 排版，讓每張卡片可以嵌入真正的預覽按鈕 =====
     cards_per_row = 3
-    rows_df = df.reset_index(drop=True)
+    card_rows = df.to_dict("records")
+    order_by_number = {}
+    if show_preview and can_preview and "生產單號" in df_order.columns:
+        for position, order_number in enumerate(df_order["生產單號"].astype(str).str.strip()):
+            order_by_number.setdefault(order_number, position)
 
-    for start in range(0, len(rows_df), cards_per_row):
-        chunk = rows_df.iloc[start:start + cards_per_row]
+    for start in range(0, len(card_rows), cards_per_row):
         cols = st.columns(cards_per_row)
-        for col, (row_pos, row) in zip(cols, chunk.iterrows()):
+        chunk = card_rows[start:start + cards_per_row]
+        for row_pos, (col, row) in enumerate(zip(cols, chunk), start):
             with col:
                 s = status_style.get(row.get("狀態", ""), default_style)
 
@@ -2100,14 +2104,12 @@ def render_oem_status_cards(df, df_order=None, show_preview=False):
                                 popover_ctx = st.popover(popover_label)
 
                             with popover_ctx:
-                                matched_order = df_order[
-                                    df_order["生產單號"].astype(str).str.strip() == production_order_no
-                                ] if "生產單號" in df_order.columns else pd.DataFrame()
+                                order_position = order_by_number.get(production_order_no)
 
-                                if matched_order.empty:
+                                if order_position is None:
                                     st.info(f"⚠️ 找不到對應的生產單（{production_order_no}）")
                                 else:
-                                    order_dict = matched_order.iloc[0].to_dict()
+                                    order_dict = df_order.iloc[order_position].to_dict()
                                     order_dict = {
                                         k: "" if v is None or pd.isna(v) else str(v)
                                         for k, v in order_dict.items()
@@ -4277,6 +4279,7 @@ elif menu == "配方管理":
     def load_recipe_section_data():
         """從 Turso 讀取配方、色粉與客戶主檔。"""
 
+        started_at = time.perf_counter()
         # 三份主檔互不相依，平行查詢可避免累加 Turso 網路延遲。
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
             recipes_future = executor.submit(list_recipes, DATABASE_CONFIG, include_inactive=True)
@@ -4302,7 +4305,6 @@ elif menu == "配方管理":
         try:
             initial_powders = powders_future.result()
             remember_recipe_powders(DATABASE_CONFIG, st.session_state, initial_powders)
-            df_p = recipe_powder_dataframe(initial_powders)
         except Exception as exc:
             st.error(f"❌ 無法從 Turso 載入色粉：{exc}")
             st.stop()
@@ -4314,9 +4316,9 @@ elif menu == "配方管理":
             df_c = pd.DataFrame(columns=["客戶編號", "客戶簡稱"])
 
         remember_recipe_management_frame(df_r)
-        st.session_state.df_color           = df_p.astype(str)
         st.session_state._recipe_customers  = df_c
         st.session_state.recipe_data_loaded = True
+        log_performance("recipe_initial_data", started_at)
 
     # ── 只有第一次進入、或寫入後重置旗標才重讀 ──
     if not st.session_state.get("recipe_data_loaded", False) or "recipe_management_df" not in st.session_state:
@@ -4328,14 +4330,17 @@ elif menu == "配方管理":
     df_customers = st.session_state._recipe_customers
     try:
         recipe_powder_entities = load_recipe_powders(DATABASE_CONFIG, st.session_state)
-        df_powders = recipe_powder_dataframe(recipe_powder_entities)
+        df_color = recipe_powder_dataframe(recipe_powder_entities, include_inactive=True)
     except Exception as exc:
         st.error(f"❌ 無法從 Turso 載入色粉：{exc}")
         st.stop()
 
-    existing_powders     = set(df_powders["色粉編號"].map(clean_powder_id).unique()) \
-                           if "色粉編號" in df_powders.columns else set()
-    existing_powders_str = {str(x).strip().upper() for x in existing_powders if str(x).strip() != ""}
+    existing_powders_str = {
+        clean_powder_id(row.get("colorpowder_id", "")).strip().upper()
+        for row in recipe_powder_entities
+        if row.get("lifecycle_status", "active") == "active"
+    }
+    existing_powders_str.discard("")
 
     customer_options = [
         "{} - {}".format(row["客戶編號"], row.get("客戶名稱", row["客戶簡稱"]))
@@ -4680,8 +4685,10 @@ elif menu == "配方管理":
             if "last_search_signature_tab2" not in st.session_state:
                 st.session_state.last_search_signature_tab2 = search_signature
 
+            show_cols = ["配方編號", "顏色", "客戶編號", "客戶名稱", "配方類別", "狀態", "原始配方", "Pantone色號"]
+            list_columns = [c for c in (*show_cols, "建檔時間", "生命週期") if c in df.columns]
             df_filtered = filter_df_by_keywords(
-                df,
+                df.loc[:, list_columns],
                 search_keywords,
                 ["配方編號", "客戶名稱", "客戶編號", "Pantone色號"]
             ).copy()
@@ -4730,7 +4737,6 @@ elif menu == "配方管理":
             start_idx = (st.session_state.page_tab2 - 1) * limit
             page_data = df_filtered.iloc[start_idx: start_idx + limit]
 
-            show_cols    = ["配方編號", "顏色", "客戶編號", "客戶名稱", "配方類別", "狀態", "原始配方", "Pantone色號"]
             existing_cols = [c for c in show_cols if c in page_data.columns]
 
             if not page_data.empty:
@@ -5121,20 +5127,7 @@ elif menu == "配方管理":
         if "edit_color_index" not in st.session_state:
             st.session_state.edit_color_index = None
 
-        REQUIRED_COLUMNS = ["色粉編號", "國際色號", "名稱", "色粉類別", "包裝", "備註", "生命週期", "停用原因"]
-
-        # Turso 是正式資料來源；Sheet 由 sync_outbox 在人工確認後更新。
-        try:
-            powder_entities = recipe_powder_entities
-            df_color = recipe_powder_dataframe(powder_entities, include_inactive=True)
-            st.session_state.df_color = df_color
-        except Exception as exc:
-            st.error(f"❌ 無法從 Turso 載入色粉：{exc}")
-            st.stop()
-
-        for c in REQUIRED_COLUMNS:
-            if c not in df_color.columns:
-                df_color[c] = ""
+        st.session_state.df_color = df_color
 
         subtab_add_edit, subtab_modify_delete, subtab_replace = st.tabs([
             "☑️ 色粉資料管理", "🛠️ 色粉修改 / 刪除", "🔄 色粉編號替代"
@@ -5891,8 +5884,9 @@ def render_production_order_workspace():
                     )
                 if DATABASE_CONFIG.backend == "turso":
                     executor.submit(customer_display._load)
-            df_recipe = pd.DataFrame(recipes_future.result())
-            df_recipe.columns = df_recipe.columns.str.strip()
+            df_recipe = pd.DataFrame(recipes_future.result()).rename(columns=str.strip)
+            if df_recipe.empty:
+                df_recipe = pd.DataFrame(columns=["配方編號", "客戶名稱", "顏色", "配方類別", "狀態", "原始配方"])
             df_recipe.fillna("", inplace=True)
             for field in ("配方編號", "客戶名稱", "原始配方"):
                 if field in df_recipe.columns:
@@ -9274,67 +9268,45 @@ if menu == "代工管理":
         if not search_client and not search_recipe and not search_oem:
             st.info("請輸入客戶名稱、配方編號或代工單號進行查詢")
         else:
-            progress_data = []
-
-            for oem in df_oem.to_dict("records"):
-                oem_id = oem.get("代工單號", "")
-                normalized_oem_id = _norm_oem_no(oem_id)
-                status = oem.get("狀態", "")
-                status_order = 0 if status != "✅ 已結案" else 1
-
-                delivery_text = "\n".join(
-                    f"{row.get('送達日期', '')} → {row.get('送達數量', '')} kg"
-                    for row in deliveries_by_oem.get(normalized_oem_id, ())
-                )
-                return_text = "\n".join(
-                    f"{row.get('載回日期', '')} → {row.get('載回數量', '')} kg"
-                    for row in returns_by_oem.get(normalized_oem_id, ())
-                )
-
-                progress_data.append({
-                    "status_order": status_order,
-                    "狀態":         status,
-                    "代工單號":     oem_id,
-                    "代工廠名稱":   oem.get("代工廠商", ""),
-                    "配方編號":     oem.get("配方編號", ""),
-                    "客戶名稱":     oem.get("客戶名稱", ""),
-                    "代工數量":     f"{oem.get('代工數量', 0)} kg",
-                    "送達日期及數量": delivery_text,
-                    "載回日期及數量": return_text,
-                    "建立時間":     oem.get("建立時間", ""),
-                    "已交貨":       oem.get("已交貨", "")
-                })
-
-            df_progress = pd.DataFrame(progress_data)
+            history_columns = ["代工單號", "狀態", "代工廠商", "配方編號", "客戶名稱", "代工數量", "建立時間"]
+            df_progress = df_oem.reindex(columns=history_columns).copy()
+            for column in history_columns:
+                if column not in df_oem:
+                    df_progress[column] = 0 if column == "代工數量" else ""
 
             if search_client:
-                df_progress = df_progress[
-                    df_progress["客戶名稱"].str.contains(search_client, case=False, na=False)
-                ]
+                df_progress = df_progress[df_progress["客戶名稱"].str.contains(search_client, case=False, na=False)]
             if search_recipe:
-                df_progress = df_progress[
-                    df_progress["配方編號"].str.contains(search_recipe, case=False, na=False)
-                ]
+                df_progress = df_progress[df_progress["配方編號"].str.contains(search_recipe, case=False, na=False)]
             if search_oem:
+                order_numbers = df_progress["代工單號"].astype(str)
                 df_progress = df_progress[
-                    df_progress["代工單號"].astype(str).str.contains(search_oem, case=False, na=False) |
-                    df_progress["代工單號"].astype(str).str.lstrip("-").str.contains(normalized_search_oem, case=False, na=False)
+                    order_numbers.str.contains(search_oem, case=False, na=False) |
+                    order_numbers.str.lstrip("-").str.contains(normalized_search_oem, case=False, na=False)
                 ]
 
             if df_progress.empty:
                 st.info("⚠️ 沒有符合條件的代工歷程")
             else:
-                df_progress["建立時間"] = pd.to_datetime(df_progress["建立時間"], errors="coerce")
-
-            if df_progress.empty:
-                st.info("⚠️ 沒有符合條件的代工歷程")
-            else:
-                df_progress = df_progress.sort_values(
-                    ["status_order", "建立時間"], ascending=[True, False]
-                )
-                df_display = df_progress.drop(columns=["status_order"]).copy()
+                df_display = df_progress.rename(columns={"代工廠商": "代工廠名稱"}).copy()
+                df_display["status_order"] = df_display["狀態"].eq("✅ 已結案").astype(int)
+                df_display["建立時間"] = pd.to_datetime(df_display["建立時間"], errors="coerce")
+                df_display = df_display.sort_values(["status_order", "建立時間"], ascending=[True, False])
+                df_display["代工數量"] = [f"{qty} kg" for qty in df_display["代工數量"]]
+                normalized_order_ids = df_display["代工單號"].map(_norm_oem_no)
+                df_display["送達日期及數量"] = [
+                    "\n".join(f"{row.get('送達日期', '')} → {row.get('送達數量', '')} kg"
+                              for row in deliveries_by_oem.get(order_id, ()))
+                    for order_id in normalized_order_ids
+                ]
+                df_display["載回日期及數量"] = [
+                    "\n".join(f"{row.get('載回日期', '')} → {row.get('載回數量', '')} kg"
+                              for row in returns_by_oem.get(order_id, ()))
+                    for order_id in normalized_order_ids
+                ]
                 df_display["建立時間"] = df_display["建立時間"].dt.strftime("%Y-%m-%d").fillna("")
-                display_cols = [c for c in df_display.columns if c not in ["已交貨"]]
+                display_cols = ["狀態", "代工單號", "代工廠名稱", "配方編號", "客戶名稱", "代工數量",
+                                "送達日期及數量", "載回日期及數量", "建立時間"]
                 st.dataframe(customer_display.frame(df_display[display_cols].reset_index(drop=True)), use_container_width=True)
 
     # ================================================================

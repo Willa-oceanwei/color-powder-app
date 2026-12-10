@@ -13,7 +13,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from .shipment_catalog import shipment_choices, complete_items, recent_item_defaults, editing_product_matcher
+from .shipment_catalog import ProductMatcher, shipment_choices, complete_items, recent_item_defaults, editing_product_matcher
 from .shipment_print import display_amount, display_price
 from .paper_preview import theme_preview
 from .shipment_page_data import (
@@ -1160,12 +1160,6 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                     return []
 
             loaders[customer_key] = selected_customer_record
-        if customer_id:
-            history_key = ("history", customer_id, document["shipment_date"], document.get("id", ""))
-            loaders[history_key] = lambda: shipment_price_history(
-                config, customer_id, document["shipment_date"], document.get("id", ""))
-            loaders["all_choices"] = lambda: shipment_choices(config, customer_id, all_recipes=True)
-        preload_edit_reads(config, st.session_state, loaders)
         if search_customers or customer_id:
             customers = read(customer_key, loaders[customer_key])
         if st.session_state.pop("shipment_contacts_pending", False):
@@ -1270,12 +1264,25 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
     editing_items = False
     if editing:
         item_tools = item_header[1:]
-        history_key = ("history", document["customer_id"], document["shipment_date"], document.get("id", ""))
-        history = read(history_key, lambda: shipment_price_history(config, document["customer_id"],
-                       document["shipment_date"], document.get("id", ""))) if document["customer_id"] else []
-        all_choices = read("all_choices",
-                           lambda: shipment_choices(config, document["customer_id"], all_recipes=True)) if document["customer_id"] else {}
-        matcher = editing_product_matcher(st.session_state, all_choices)
+        def load_item_defaults():
+            customer_id = document["customer_id"]
+            if not customer_id:
+                return {}, []
+            shipment_date = document["shipment_date"]
+            shipment_id = document.get("id", "")
+            history_key = ("history", customer_id, shipment_date, shipment_id)
+            loaders = {
+                history_key:
+                    lambda: shipment_price_history(config, customer_id, shipment_date, shipment_id),
+                "all_choices": lambda: shipment_choices(config, customer_id, all_recipes=True),
+            }
+            preload_edit_reads(config, st.session_state, loaders)
+            return read("all_choices", loaders["all_choices"]), read(history_key, loaders[history_key])
+
+        def has_product_identity(items):
+            return any(str(row.get(key) or "").strip() for row in items for key in ("code", "name"))
+
+        all_choices, history = {}, []
         search_open = item_tools[0].toggle("搜尋貨品", key=prefix + "show_product_search")
         item_editor_key = prefix + "item_editor_open"
         if search_open:
@@ -1284,6 +1291,11 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
         if not editing_items:
             item_tools[1].button("修改品項", key="shipment_edit_items", use_container_width=True,
                                  on_click=st.session_state.update, kwargs={item_editor_key: True})
+        if search_open or (not editing_items and has_product_identity(document["items"])):
+            all_choices, history = load_item_defaults()
+            matcher = editing_product_matcher(st.session_state, all_choices)
+        else:
+            matcher = ProductMatcher(all_choices)
         if search_open:
             with product_search_panel:
                 query = st.text_input("貨品編號／品名", key=prefix + "product_search_query").strip().casefold()
@@ -1349,6 +1361,11 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                                    "單價": st.column_config.NumberColumn("單價", min_value=0, step=0.001, format="%.15g")})
         frame["免稅"] = frame["免稅"].fillna(False).astype(bool)
         raw_items = frame.rename(columns={value: key for key, value in COLUMNS.items()}).fillna("").to_dict("records")
+        # An empty grid only needs customer details. Load defaults when the
+        # user enters a code/name or opens the product search.
+        if not search_open and has_product_identity(raw_items):
+            all_choices, history = load_item_defaults()
+            matcher = editing_product_matcher(st.session_state, all_choices)
         document["items"] = complete_items(config, document, raw_items, document["items"], choices=all_choices, history=history, matcher=matcher)
         if _editor_rebase_needed(raw_items, document["items"]):
             editor_rebased = True
