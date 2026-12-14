@@ -140,9 +140,10 @@ SHIPMENT_BROWSER_CONTROLS = """
     const scopePrefix = "st-key-shipment_save_scope_";
     const saveButton = ".st-key-shipment_save button";
     const savedClicks = new Set();
+    const navigationControls = '[class*="st-key-shipment_nav_"]';
     const actionControls = [
         ".st-key-shipment_new", ".st-key-shipment_edit", ".st-key-shipment_copy",
-        ".st-key-shipment_cancel", ".st-key-shipment_save", '[class*="st-key-shipment_nav_"]',
+        ".st-key-shipment_cancel", ".st-key-shipment_save", navigationControls,
         ".st-key-shipment_print_preview", ".st-key-shipment_hide_prices",
         ".st-key-shipment_edit_items", ".st-key-shipment_add_recipe",
         '[class*="_show_product_search"]', '[class*="_show_customer_search"]',
@@ -155,7 +156,7 @@ SHIPMENT_BROWSER_CONTROLS = """
         if (!page.getElementById("shipment-page")) return null;
         const element = target.closest?.(includeLabel ? "button,input,label" : "button,input");
         const control = element?.matches("label") ? element.querySelector("input") : element;
-        return control && !control.disabled && control.closest(actionControls) ? control : null;
+        return control && !control.disabled && control.closest(chromium ? actionControls : navigationControls) ? control : null;
     }
 
     function release() {
@@ -172,6 +173,14 @@ SHIPMENT_BROWSER_CONTROLS = """
         return pendingAction;
     }
 
+    function scriptBusy(app) {
+        return ["running", "rerunRequested", "stopRequested"].includes(app?.dataset.testScriptState);
+    }
+
+    function actionBlocked(control) {
+        return activeAction() || (control.closest(navigationControls) && scriptBusy(control.closest('[data-testid="stApp"]')));
+    }
+
     function afterIdle() {
         const action = activeAction();
         if (!action || action.readyAfter === null) return;
@@ -181,8 +190,7 @@ SHIPMENT_BROWSER_CONTROLS = """
             action.timer = appWindow.setTimeout(afterIdle, remaining);
             return;
         }
-        const state = action.app.dataset.testScriptState;
-        if (!["running", "rerunRequested", "stopRequested"].includes(state)) release();
+        if (!scriptBusy(action.app)) release();
     }
 
     function beginAction(control) {
@@ -201,8 +209,10 @@ SHIPMENT_BROWSER_CONTROLS = """
         afterIdle();
     }
 
-    if (chromium) page.addEventListener("pointerdown", (event) => {
-        if (event.isTrusted && activeAction() && getAction(event.target, true)) {
+    page.addEventListener("pointerdown", (event) => {
+        if (!event.isTrusted) return;
+        const action = getAction(event.target, true);
+        if (action && actionBlocked(action)) {
             event.preventDefault();
             event.stopImmediatePropagation();
         }
@@ -210,9 +220,9 @@ SHIPMENT_BROWSER_CONTROLS = """
 
     page.addEventListener("click", (event) => {
         if (!event.isTrusted) return;
-        const action = chromium && getAction(event.target);
+        const action = getAction(event.target);
         if (action) {
-            if (activeAction()) {
+            if (actionBlocked(action)) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 return;
