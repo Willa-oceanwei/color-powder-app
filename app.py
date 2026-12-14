@@ -3406,7 +3406,7 @@ window.addEventListener('beforeprint', fitLabelText);
 </html>"""
 
 
-def render_big_label_editor(label_order, *, key_prefix):
+def render_big_label_editor(label_order, *, key_prefix, default_label_kind="大標籤"):
     """Edit and print labels from either a newly saved or historical order."""
     import streamlit.components.v1 as components
     from utils.label_print_preview import build_label_print_preview
@@ -3414,8 +3414,11 @@ def render_big_label_editor(label_order, *, key_prefix):
     order_no_for_label = str(label_order.get("生產單號", ""))
     st.caption(f"生產單 {order_no_for_label} · 配方 {label_order.get('配方編號', '')}")
     kind_col, paper_col, position_col = st.columns([1.2, 1.5, 1.3], vertical_alignment="center")
-    label_kind = kind_col.radio("標籤類型", ["大標籤", "小標籤"], horizontal=True,
-                         key=f"{key_prefix}_label_kind_{order_no_for_label}")
+    label_kinds = ["大標籤", "小標籤"]
+    label_kind = kind_col.radio(
+        "標籤類型", label_kinds, index=label_kinds.index(default_label_kind), horizontal=True,
+        key=f"{key_prefix}_label_kind_{order_no_for_label}",
+    )
     is_small = label_kind == "小標籤"
     memory_options = {"label_kind": "small"} if is_small else {}
     if is_small:
@@ -3768,7 +3771,9 @@ def render_saved_label_section(snapshot_order, *, a5_downloaded, label_controls=
     if show_label_section:
         if not a5_downloaded:
             st.caption("ℹ️ 尚未下載 A5 生產單；仍可直接編輯及列印標籤。")
-        render_big_label_editor(snapshot_order, key_prefix="tab1")
+        category = str(snapshot_order.get("色粉類別", "") or "").strip()
+        default_label_kind = "小標籤" if category in ("色粉", "添加劑") else "大標籤"
+        render_big_label_editor(snapshot_order, key_prefix="tab1", default_label_kind=default_label_kind)
 
 
 # ======== 共用儲存函式 =========

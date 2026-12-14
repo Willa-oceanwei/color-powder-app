@@ -524,6 +524,39 @@ def test_switching_production_views_keeps_draft_and_renders_only_the_active_pane
 
 
 
+@pytest.mark.parametrize("category, expected_kind", [
+    ("色粉", "小標籤"),
+    ("添加劑", "小標籤"),
+    ("色母", "大標籤"),
+    ("配方", "大標籤"),
+])
+def test_new_production_label_defaults_to_recipe_category(production_config, category, expected_kind):
+    create_recipe(production_config, {
+        "配方編號": "R003", "顏色": "Blue", "客戶名稱": "Customer",
+        "色粉類別": category, "配方類別": "原始配方", "計量單位": "包",
+    })
+    app = workspace_app(production_config).run(timeout=30)
+    app.text_input(key="search_text_tab1").set_value("R003").run()
+    if any(button.key == "recipe_code_review_keep" for button in app.button):
+        app.button(key="recipe_code_review_keep").click().run()
+    app.text_input(key="form_weight1_tab1").set_value("25")
+    app.text_input(key="form_count1_tab1").set_value("2")
+    next(button for button in app.button if button.label == "💾 僅儲存生產單").click().run()
+    assert not app.exception
+
+    order_no = app.session_state["saved_label_snapshot"]["order"]["生產單號"]
+    app.toggle(key=f"show_big_label_{order_no}").set_value(True).run()
+    assert not app.exception
+    label_key = f"tab1_label_kind_{order_no}"
+    assert app.radio(key=label_key).value == expected_kind
+
+    manual_kind = "大標籤" if expected_kind == "小標籤" else "小標籤"
+    app.radio(key=label_key).set_value(manual_kind).run()
+    app.run()
+    assert not app.exception
+    assert app.radio(key=label_key).value == manual_kind
+
+
 @pytest.mark.parametrize("save_label", ["💾 僅儲存生產單", "✅ 儲存並轉代工管理"])
 def test_production_save_toasts_for_missing_package_fields(production_config, save_label):
     from utils.outsourcing_repository import list_outsourcing_orders
