@@ -528,7 +528,8 @@ def test_switching_production_views_keeps_draft_and_renders_only_the_active_pane
     ("色粉", "小標籤"),
     ("添加劑", "小標籤"),
     ("色母", "大標籤"),
-    ("配方", "大標籤"),
+    ("配方", "小標籤"),
+    ("其他", "大標籤"),
 ])
 def test_new_production_label_defaults_to_recipe_category(production_config, category, expected_kind):
     create_recipe(production_config, {
