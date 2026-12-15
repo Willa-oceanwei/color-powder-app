@@ -140,23 +140,30 @@ SHIPMENT_BROWSER_CONTROLS = """
     const scopePrefix = "st-key-shipment_save_scope_";
     const saveButton = ".st-key-shipment_save button";
     const savedClicks = new Set();
-    const navigationControls = '[class*="st-key-shipment_nav_"]';
+    const priorityControls = [
+        '[class*="st-key-shipment_nav_"]', '[class*="_detail_section"]', '[class*="_paid_in_full"]',
+    ].join(",");
+    const sidebarControls = '[data-testid="stSidebar"] [data-testid="stButton"] button:not(.st-key-logout_button button)';
     const actionControls = [
         ".st-key-shipment_new", ".st-key-shipment_edit", ".st-key-shipment_copy",
-        ".st-key-shipment_cancel", ".st-key-shipment_save", navigationControls,
+        ".st-key-shipment_cancel", ".st-key-shipment_save", priorityControls,
         ".st-key-shipment_print_preview", ".st-key-shipment_hide_prices",
         ".st-key-shipment_edit_items", ".st-key-shipment_add_recipe",
         '[class*="_show_product_search"]', '[class*="_show_customer_search"]',
-        '[class*="_detail_section"]', '[class*="_edit_item_notes"]',
+        '[class*="_edit_item_notes"]',
         ".st-key-shipment_confirm_blank_prices", ".st-key-shipment_cancel_blank_prices",
     ].join(",");
     let pendingAction = null;
 
     function getAction(target, includeLabel = false) {
-        if (!page.getElementById("shipment-page")) return null;
         const element = target.closest?.(includeLabel ? "button,input,label" : "button,input");
         const control = element?.matches("label") ? element.querySelector("input") : element;
-        return control && !control.disabled && control.closest(chromium ? actionControls : navigationControls) ? control : null;
+        if (!control || control.disabled) return null;
+        const inShipment = page.getElementById("shipment-page");
+        if (control.matches(sidebarControls)) {
+            return inShipment || activeAction() || control.textContent.trim() === "出貨單" ? control : null;
+        }
+        return inShipment && control.closest(chromium ? actionControls : priorityControls) ? control : null;
     }
 
     function release() {
@@ -169,7 +176,7 @@ SHIPMENT_BROWSER_CONTROLS = """
     }
 
     function activeAction() {
-        if (pendingAction && (!pendingAction.app.isConnected || !page.getElementById("shipment-page"))) release();
+        if (pendingAction && !pendingAction.app.isConnected) release();
         return pendingAction;
     }
 
@@ -178,7 +185,8 @@ SHIPMENT_BROWSER_CONTROLS = """
     }
 
     function actionBlocked(control) {
-        return activeAction() || (control.closest(navigationControls) && scriptBusy(control.closest('[data-testid="stApp"]')));
+        return activeAction() || (control.closest(priorityControls + "," + sidebarControls)
+            && scriptBusy(control.closest('[data-testid="stApp"]')));
     }
 
     function afterIdle() {
