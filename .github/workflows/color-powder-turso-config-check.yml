@@ -1,0 +1,72 @@
+name: Color Powder backup config check
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/color-powder-turso-config-check.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/color-powder-turso-config-check.yml']
+
+permissions: {}
+
+jobs:
+  config-check:
+    if: >-
+      github.repository == 'Willa-oceanwei/color-powder-app' &&
+      (github.event_name == 'pull_request' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+       contains(github.event.head_commit.message, '[color-powder-config-check-20261216]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Test status-only checks with fake settings
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/check_color_powder_config.py" <<'PY'
+          import os
+          import re
+          import sys
+
+          def classify(url, backup_token, fallback_token):
+              if not url:
+                  url_status = "missing"
+              elif re.fullmatch(r"(?:libsql|https)://[A-Za-z0-9-]+\.turso\.io/?", url):
+                  url_status = "valid_format"
+              else:
+                  url_status = "invalid_format"
+              return (
+                  url_status,
+                  "present" if backup_token else "missing",
+                  "present" if fallback_token else "missing",
+              )
+
+          if __name__ == "__main__":
+              if sys.argv[1:] == ["--test"]:
+                  cases = [
+                      (("", "", ""), ("missing", "missing", "missing")),
+                      (("libsql://sample-db.turso.io", "", "fake"), ("valid_format", "missing", "present")),
+                      (("https://sample-db.turso.io/", "fake", ""), ("valid_format", "present", "missing")),
+                      ((" libsql://sample-db.turso.io", "fake", "fake"), ("invalid_format", "present", "present")),
+                      (("libsql://sample-db.turso.io/path", "", ""), ("invalid_format", "missing", "missing")),
+                  ]
+                  for index, (inputs, expected) in enumerate(cases):
+                      if classify(*inputs) != expected:
+                          raise SystemExit(f"Fixture {index} failed")
+                  print(f"{len(cases)} synthetic cases passed")
+              elif not sys.argv[1:]:
+                  names = ("TURSO_DATABASE_URL", "TURSO_BACKUP_READ_TOKEN", "TURSO_AUTH_TOKEN")
+                  for name, status in zip(names, classify(*(os.environ.get(name, "") for name in names))):
+                      print(f"CONFIG_STATUS {name}: {status}")
+              else:
+                  raise SystemExit("Unsupported arguments")
+          PY
+          python3 "$RUNNER_TEMP/check_color_powder_config.py" --test
+      - name: Report presence and URL format only
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_BACKUP_READ_TOKEN: ${{ secrets.TURSO_BACKUP_READ_TOKEN }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: python3 "$RUNNER_TEMP/check_color_powder_config.py"
