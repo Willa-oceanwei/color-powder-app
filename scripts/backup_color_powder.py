@@ -72,14 +72,24 @@ def git(*args, capture=False):
     return result.stdout.decode("utf-8").strip() if capture else None
 
 
+def valid_turso_backup_url(url):
+    """Accept both legacy and regional Turso database hosts, never arbitrary URLs."""
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    return re.fullmatch(rf"(?:libsql|https)://(?:{label}\.)+turso\.io/?", url) is not None
+
+
 def export_turso_snapshot(workspace):
     """Pull a fresh replica; never execute a write against Turso."""
     import libsql
 
     url = os.environ.get("TURSO_DATABASE_URL", "")
     token = os.environ.get("TURSO_BACKUP_READ_TOKEN") or os.environ.get("TURSO_AUTH_TOKEN")
-    if not token or not re.fullmatch(r"(?:libsql|https)://[A-Za-z0-9-]+\.turso\.io/?", url):
-        raise ValueError("Turso backup configuration is missing or invalid.")
+    if not url:
+        raise ValueError("Turso backup database URL is missing.")
+    if not valid_turso_backup_url(url):
+        raise ValueError("Turso backup database URL format is invalid.")
+    if not token:
+        raise ValueError("Turso backup database token is missing.")
     replica_path = workspace / "replica.db"
     final_path = workspace / "colorpowder.db"
     try:
