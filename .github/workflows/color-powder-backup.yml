@@ -2,6 +2,10 @@ name: Color Powder Google Drive backup
 
 on:
   workflow_dispatch:
+  # Only the explicitly marked recovery merge can start a backup via push.
+  push:
+    branches: [main]
+    paths: ['.github/workflows/color-powder-backup.yml']
   schedule:
     - cron: '17 1 15 * *'
 
@@ -14,7 +18,12 @@ concurrency:
 
 jobs:
   backup:
-    if: github.repository == 'Willa-oceanwei/color-powder-app' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.BACKUP_SCHEDULE_ENABLED == 'true')
+    if: >-
+      github.repository == 'Willa-oceanwei/color-powder-app' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.BACKUP_SCHEDULE_ENABLED == 'true') ||
+       (github.event_name == 'push' && contains(github.event.head_commit.message, '[color-powder-backup-recovery-20261216]')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -34,7 +43,7 @@ jobs:
         env:
           BACKUP_UPLOAD_URL: ${{ secrets.BACKUP_UPLOAD_URL }}
           BACKUP_UPLOAD_KEY: ${{ secrets.BACKUP_UPLOAD_KEY }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_BACKUP_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TURSO_BACKUP_READ_TOKEN: ${{ secrets.TURSO_BACKUP_READ_TOKEN }}
         run: python scripts/backup_color_powder.py "$RUNNER_TEMP" --include-turso --upload
