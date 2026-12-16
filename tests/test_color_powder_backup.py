@@ -47,7 +47,7 @@ class BackupTest(unittest.TestCase):
         return types.SimpleNamespace(connect=connect)
 
     def test_pull_package_restore_and_drive_receipt(self):
-        url, token = "libsql://example-owner.turso.io", "test-read-only"
+        url, token = "libsql://example-owner.aws-ap-northeast-1.turso.io", "test-read-only"
         with patch.dict(os.environ, {
             "TURSO_DATABASE_URL": url, "TURSO_BACKUP_READ_TOKEN": token,
             "TURSO_AUTH_TOKEN": "should-not-be-selected",
@@ -84,6 +84,26 @@ class BackupTest(unittest.TestCase):
         with patch.object(backup, "urlopen", lambda *_args, **_kwargs: io.BytesIO(b'{"ok":true,"id":"test"}')):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 backup.upload_to_drive(zip_path, "https://example.invalid", "secret")
+
+    def test_recognizes_legacy_and_regional_turso_hosts_only(self):
+        for url in (
+            "libsql://example-owner.turso.io",
+            "libsql://example-owner.aws-ap-northeast-1.turso.io",
+            "https://example-owner.aws-eu-west-1.turso.io/",
+            "libsql://example-owner.eu-west-1.aws.turso.io",
+        ):
+            with self.subTest(url=url):
+                self.assertTrue(backup.valid_turso_backup_url(url))
+        for url in (
+            "", "https://app.turso.tech/example", "http://example.turso.io",
+            "https://example.turso.io.other.invalid", "https://turso.io",
+            "libsql://example..turso.io", "libsql://-example.turso.io",
+            "libsql://example.turso.io@other.invalid",
+            "libsql://example.turso.io:1234", "libsql://example.turso.io/path",
+            "libsql://example.turso.io?authToken=example", "libsql://example.turso.io#fragment",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(backup.valid_turso_backup_url(url))
 
     def test_empty_or_wrong_database_cannot_be_certified(self):
         path = self.root / "other.db"
