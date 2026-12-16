@@ -60,16 +60,39 @@ class BackupTest(unittest.TestCase):
         backup.git("-C", orig_repo, "add", "app.py")
         backup.git("-C", orig_repo, "-c", "user.name=Backup Test",
                    "-c", "user.email=backup-test@example.invalid", "commit", "-qm", "fixture")
+        first_commit = backup.git("-C", orig_repo, "rev-parse", "HEAD", capture=True)
+        backup.git("-C", orig_repo, "tag", "fixture-v1")
+        backup.git("-C", orig_repo, "branch", "fixture-history")
+        (orig_repo / "app.py").write_text("print('new fixture')\n")
+        backup.git("-C", orig_repo, "add", "app.py")
+        backup.git("-C", orig_repo, "-c", "user.name=Backup Test",
+                   "-c", "user.email=backup-test@example.invalid", "commit", "-qm", "second fixture")
         with patch.object(backup, "REPOSITORY", str(orig_repo)):
             archive, commit = backup.build_backup(self.root, snapshot)
         zip_path = backup.write_to_destination(archive, self.root, commit)
         with ZipFile(zip_path) as bundle:
             self.assertIsNone(bundle.testzip())
-            self.assertIn("color-powder-app/app.py", bundle.namelist())
-            self.assertIn("color-powder-app.bundle", bundle.namelist())
-            self.assertNotIn("turso/colorpowder.db-wal", bundle.namelist())
+            self.assertCountEqual(bundle.namelist(), [
+                "color-powder-app.bundle", backup.TURSO_MEMBER, "backup-info.txt",
+            ])
+            packed_git = self.root / "restore.bundle"
+            packed_git.write_bytes(bundle.read("color-powder-app.bundle"))
             output = self.root / "restore.db"
             output.write_bytes(bundle.read(backup.TURSO_MEMBER))
+        clone = self.root / "restored-src"
+        backup.git("clone", "--quiet", str(packed_git), str(clone))
+        self.assertEqual((clone / "app.py").read_text(), "print('new fixture')\n")
+        self.assertEqual(backup.git("-C", clone, "rev-parse", "HEAD", capture=True), commit)
+        mirror = self.root / "restored.git"
+        backup.git("clone", "--quiet", "--mirror", str(packed_git), str(mirror))
+        self.assertEqual(
+            backup.git("-C", mirror, "show-ref", capture=True),
+            backup.git("-C", orig_repo, "show-ref", capture=True),
+        )
+        self.assertEqual(
+            backup.git("-C", mirror, "show", f"{first_commit}:app.py", capture=True),
+            "print('fixture')",
+        )
         backup.validate_snapshot(output)
         with sqlite3.connect(output) as db:
             self.assertEqual(db.execute("SELECT id FROM inventory_movements").fetchone()[0], "verified test row")
@@ -84,6 +107,14 @@ class BackupTest(unittest.TestCase):
         with patch.object(backup, "urlopen", lambda *_args, **_kwargs: io.BytesIO(b'{"ok":true,"id":"test"}')):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 backup.upload_to_drive(zip_path, "https://example.invalid", "secret")
+
+    def test_large_zip_stops_before_network(self):
+        path = self.root / "oversize.zip"
+        path.write_bytes(b"1234")
+        with patch.object(backup, "MAX_BACKUP_BYTES", 3), patch.object(backup, "urlopen") as upload:
+            with self.assertRaisesRegex(ValueError, "4 bytes; limit 3 bytes"):
+                backup.upload_to_drive(path, "https://example.invalid", "secret")
+            upload.assert_not_called()
 
     def test_recognizes_legacy_and_regional_turso_hosts_only(self):
         for url in (

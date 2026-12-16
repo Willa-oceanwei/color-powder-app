@@ -19,7 +19,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
-from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 REPOSITORY = "https://github.com/Willa-oceanwei/color-powder-app.git"
 TAIPEI = timezone(timedelta(hours=8))
@@ -30,8 +30,9 @@ EXPECTED_TABLES = {"color_powders", "inventory_movements", "production_orders"}
 
 
 def upload_to_drive(path, url, key):
-    if path.stat().st_size > MAX_BACKUP_BYTES:
-        raise ValueError("ZIP exceeds the 25 MiB upload limit.")
+    size = path.stat().st_size
+    if size > MAX_BACKUP_BYTES:
+        raise ValueError(f"ZIP exceeds the 25 MiB upload limit ({size} bytes; limit {MAX_BACKUP_BYTES} bytes).")
     data = path.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     timestamp = int(time())
@@ -130,26 +131,24 @@ def build_backup(workspace, database_path=None):
     git("-C", repository, "bundle", "create", bundle, "HEAD", "--all")
     git("-C", repository, "bundle", "verify", "--quiet", bundle)
 
-    git(
-        "-C", repository, "archive", "--format=zip", f"--prefix={PROJECT}/",
-        f"--output={archive_path}", commit,
-    )
     metadata = (
         f"Repository: {REPOSITORY}\n"
         f"Default branch: {branch}\n"
         f"Commit: {commit}\n"
         f"Backed up at: {datetime.now(TAIPEI).isoformat(timespec='seconds')}\n"
         f"Git restore: git clone {PROJECT}.bundle {PROJECT}-restored\n"
-        "For all backed-up branch refs and tags, add --mirror after git clone.\n"
+        f"Mirror restore (all backed-up refs): git clone --mirror {PROJECT}.bundle {PROJECT}-restored.git\n"
         "Scope: tracked GitHub source and Git history. Hosted credentials/settings "
         "are outside this archive.\n"
         + (f"Turso: {TURSO_MEMBER}; standalone SQLite, verified with integrity_check.\n"
            if database_path else "Turso: not included.\n")
     )
-    with ZipFile(archive_path, "a", compression=ZIP_STORED) as archive:
+    # The bundle contains the tracked source and history; don't store a second
+    # copy of the checked-out tree. Keep the DB in an independently restorable file.
+    with ZipFile(archive_path, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
         archive.write(bundle, bundle.name)
         if database_path is not None:
-            archive.write(database_path, TURSO_MEMBER, compress_type=ZIP_DEFLATED)
+            archive.write(database_path, TURSO_MEMBER)
         archive.writestr("backup-info.txt", metadata)
     return archive_path, commit
 
