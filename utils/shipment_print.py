@@ -85,6 +85,7 @@ def render_shipment_print(document, *, show_prices=True, orientation="landscape"
         cells = [_wrap('' if not show_prices and key in ('price', 'amount') else display_price(item[key]) if key in ('price', 'quantity') else
                        display_amount(item[key]) if key == 'amount' else printed_code(item) if key == 'code' else item.get(key, ''), width) for key, _, width in fields]
         cells[-1] = [purchase_order_text(item.get('order_number', ''))]
+        name_lines = len(cells[1])
         if item.get('notes'):
             cells[1].extend(_wrap(item['notes'], fields[1][2]))
         height = max(map(len, cells))
@@ -94,7 +95,7 @@ def render_shipment_print(document, *, show_prices=True, orientation="landscape"
                 pages.append(page_rows)
                 page_rows, used = [], 0
             take = min(height - offset, capacity - used)
-            page_rows.append([cell[offset:offset + take] for cell in cells])
+            page_rows.append(([cell[offset:offset + take] for cell in cells], max(0, name_lines - offset)))
             used += take
             offset += take
     if page_rows or not pages:
@@ -103,12 +104,21 @@ def render_shipment_print(document, *, show_prices=True, orientation="landscape"
     note_pages = [notes[index:index + 3] for index in range(0, len(notes), 3)]
     while len(pages) < len(note_pages):
         pages.append([])
+    def render_cell(key, cell, remaining_names):
+        if key == 'order_number':
+            return f'<span data-purchase-order>{_text(cell[0]) if cell else ""}</span>'
+        return '<br>'.join(
+            f'<span data-shipment-name>{_text(line)}</span>'
+            if key == 'name' and i < remaining_names else _text(line)
+            for i, line in enumerate(cell)
+        )
+
     output = []
     for page_index, rows in enumerate(pages):
         invoice = document.get('invoice', {})
         table_rows = ''.join('<tr>' + ''.join(f'<td class="{key}">' +
-                            (f'<span data-purchase-order>{_text(cell[0]) if cell else ""}</span>' if key == 'order_number' else '<br>'.join(_text(line) for line in cell)) +
-                            '</td>' for (key, _, _), cell in zip(fields, row)) + '</tr>' for row in rows)
+                            render_cell(key, cell, remaining_names) +
+                            '</td>' for (key, _, _), cell in zip(fields, row)) + '</tr>' for row, remaining_names in rows)
         headings = ''.join(f'<th class="{key}">{label}</th>' for key, label, _ in fields)
         widths = (13, 32, 7, 6, 10, 12, 20)
         if portrait:
@@ -195,6 +205,27 @@ footer {position:absolute;bottom:6mm;left:10mm;right:10mm;border-top:.3mm solid 
     fit_script = '''<script id="shipment-preview-fit">function fitShipment(){const paper=document.querySelector('.stock-page')||document.querySelector('.feed-page')||document.querySelector('.sheet');
 const scale=Math.min(.86,Math.max(.2,(document.documentElement.clientWidth-16)/(paper?paper.offsetWidth:794)));
 document.documentElement.style.setProperty('--shipment-preview-zoom',scale);}
-addEventListener('resize',fitShipment);fitShipment();</script>'''
+function fitShipmentNames(){
+    for(const name of document.querySelectorAll('[data-shipment-name]')){
+        const cell=name.parentElement, style=getComputedStyle(cell);
+        const available=cell.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+        name.style.fontSize='';
+        name.style.whiteSpace='nowrap';
+        const width=name.offsetWidth, base=parseFloat(getComputedStyle(name).fontSize);
+        if(width<=available) continue;
+        // Keep longer names readable by allowing natural wrapping below 80%.
+        const ratio=(available-1)/width;
+        if(ratio>=.80){
+            name.style.fontSize=(base*ratio)+'px';
+            if(name.offsetWidth<=available) continue;
+        }
+        name.style.fontSize='';
+        name.style.whiteSpace='';
+    }
+}
+addEventListener('resize',fitShipment);fitShipment();
+for(const event of ['resize','beforeprint','afterprint']) addEventListener(event,fitShipmentNames);
+if(document.fonts) document.fonts.ready.then(fitShipmentNames);
+fitShipmentNames();</script>'''
     return html.replace("</style>", rules + "</style>").replace("</body>", PURCHASE_ORDER_FIT + fit_script + "</body>")
 
