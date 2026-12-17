@@ -5,6 +5,7 @@ import re
 from collections import defaultdict
 from decimal import Decimal
 from html import escape
+from unicodedata import east_asian_width
 
 from .customer_repository import _mappings
 from .database import connect_from_config
@@ -206,6 +207,29 @@ REPORT_WIDTHS = (5, 13, 14, 11, 12, 7, 5, 8, 11, 14)
 RECEIVABLE_WIDTHS = (5, 12, 12, 11, 15, 7, 5, 8, 11, 14)
 
 
+def _receivable_name_lines(value, width):
+    name = re.sub(r"[\r\n]+", " ", str(value or "")).strip()
+    sizes = [2 if east_asian_width(c) in ("W", "F") else 1 for c in name]
+    total = sum(sizes)
+    if total <= width:
+        return [name]
+    # Prefer intact model numbers when both lines can fit at the usual size.
+    left = 0
+    choices = []
+    for i, size in enumerate(sizes[:-1], 1):
+        left += size
+        right = total - left
+        a, b = name[i-1:i+1]
+        breaks_code = a.isascii() and b.isascii() and a.isalnum() and b.isalnum()
+        penalty = 4 if b in "）)]，、-" or a in "（([" else 2 if breaks_code else 0
+        if a.isspace() or b.isspace():
+            penalty = -1
+        choices.append((max(0, max(left, right) - width) * 3 + penalty,
+                        abs(left - right), i))
+    cut = min(choices)[-1]
+    return [name[:cut], name[cut:]]
+
+
 def statement_pages(statements, capacity=None, *, paper_size="auto", name_width=10):
     if paper_size not in ("auto", "A5", "A4"):
         raise ValueError("Invalid paper size")
@@ -215,6 +239,7 @@ def statement_pages(statements, capacity=None, *, paper_size="auto", name_width=
     pages = []
     for statement in statements:
         rows, context = [], []
+        name_continuations = set()
         for document in statement["documents"]:
             header = [document.get("kind", "出貨"), document["date"].replace("-", "/"), document["number"]] + [""] * 7
             rows.append(header)
@@ -222,6 +247,10 @@ def statement_pages(statements, capacity=None, *, paper_size="auto", name_width=
             for item in document["items"]:
                 cells = [_wrap(display_price(item[key]) if key in ("price", "quantity") else
                                display_amount(item[key]) if key == "amount" else printed_code(item) if key == "code" else item.get(key, ""), width) for key, width in fields]
+                if name_width == 14:
+                    cells[4] = _receivable_name_lines(item.get("name"), name_width)
+                    if len(cells[4]) == 2:
+                        name_continuations.add(len(rows) + 1)
                 cells[-1] = [purchase_order_text(item.get("order_number", ""))]
                 for line in range(max(map(len, cells))):
                     rows.append([cell[line] if line < len(cell) else "" for cell in cells])
@@ -234,6 +263,10 @@ def statement_pages(statements, capacity=None, *, paper_size="auto", name_width=
             take = limit - len(continuation)
             if offset + take < len(rows) and rows[offset + take - 1][0] and take > 1:
                 take -= 1
+            if offset + take in name_continuations and take > 1 and limit >= 3:
+                take -= 1
+                if take > 1 and rows[offset + take - 1][0]:
+                    take -= 1
             chunks.append(continuation + rows[offset:offset + take])
             offset += take
         chunks = chunks or [[]]
@@ -324,6 +357,7 @@ td:nth-child(10){font-size:9.5pt;white-space:nowrap;overflow-wrap:normal}
 @media screen{.sheet.a4,.sheet.a5{height:auto}.stock-page>.sheet.a4{height:297mm}.stock-page>.sheet.a5{height:148mm}.stock-page{height:var(--statement-content-height)}}
 '''
     if receivable:
+        preview_style += "tbody td:nth-child(5){white-space:nowrap}"
         preview_style += ".quantity-summary{font-size:12pt}"
         preview_style += "td:nth-child(10){font-size:11pt}"
         preview_style += "".join(f"th:nth-child({index}){{width:{width}%}}"
@@ -445,5 +479,15 @@ window.addEventListener('pagehide',cleanup,{once:true});
         trim = '''function trimPages(){const p=sheets[current];if(!p)return;const sheet=p.querySelector('.sheet'),last=sheet.querySelector('.summary')||sheet.querySelector('.company-info');const m=new DOMMatrix(getComputedStyle(sheet).transform);if(last&&Math.abs(m.b)<.001){const end=last.offsetTop+last.offsetHeight+parseFloat(getComputedStyle(sheet).paddingBottom);p.style.setProperty('--statement-content-height',(end*m.a+m.f)+'px');}}
 '''
         html = html.replace("function resize(){", trim + "function resize(){trimPages();")
-    return html.replace("</body>", PURCHASE_ORDER_FIT + "</body>")
+    # Use the same measurement and beforeprint handling as purchase numbers.
+    names = """<script>
+    document.querySelectorAll('.sheet tbody td:nth-child(5)').forEach(cell=>{
+        if (!cell.textContent) return;
+        const span=document.createElement('span');
+        span.dataset.purchaseOrder='';
+        span.textContent=cell.textContent;
+        cell.replaceChildren(span);
+    });
+    </script>""" if receivable else ""
+    return html.replace("</body>", names + PURCHASE_ORDER_FIT + "</body>")
 

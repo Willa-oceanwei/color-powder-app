@@ -262,3 +262,18 @@ def test_pdf_font_does_not_reuse_an_old_registered_subset():
     assert all(ord(char) in current.face.charToGlyph for char in '加舜企業有限公司')
     assert pdf.startswith(b'%PDF')
 
+
+def test_receivable_name_fits_two_lines_and_moves_together():
+    s = statement()
+    items = s["documents"][0]["items"]
+    for name in ("海軍藍-F1411068", "打樣費-PA12-32 943(4276C", "超長品名" * 8):
+        items.append(dict(items[0], name=name))
+    pages = statement_pages([s], capacity=3, name_width=14)
+    assert len(pages) == 4
+    for page, item in zip(pages, items):
+        lines = [row[4] for row in page["rows"][1:]]
+        assert len(lines) <= 2
+        assert "".join(lines) == item["name"]
+    assert pages[1]["rows"][2][4] == "F1411068"
+    sheet = load_workbook(BytesIO(statement_excel([s])))["列印版"]
+    assert all(c.alignment.shrink_to_fit for c in sheet["E"] if c.value == "F1411068")
