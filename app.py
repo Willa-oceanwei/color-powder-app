@@ -10548,294 +10548,124 @@ elif menu == "查詢區":
     # ========== Tab 4：樣品記錄表 ==========
     from datetime import datetime, date
     
-    # --- 日期安全轉換 ---
-    def safe_date(v):
-        try:
-            if v in ["", None]:
-                return datetime.today().date()
-            if isinstance(v, pd.Timestamp):
-                return v.date()
-            if isinstance(v, datetime):
-                return v.date()
-            if isinstance(v, date):
-                return v
-            return pd.to_datetime(v).date()
-        except:
-            return datetime.today().date()
-    
     with tab4:
-    
-        # Turso 是樣品記錄正式資料來源；Sheet 由 outbox 同步。
-        df_sample = pd.DataFrame([{
-            "日期": item.get("sample_date", ""), "客戶名稱": item.get("customer_name", ""),
-            "樣品編號": item.get("sample_id", ""), "樣品名稱": item.get("sample_name", ""),
-            "樣品數量": item.get("quantity", ""),
-        } for item in list_sample_records(DATABASE_CONFIG)],
-            columns=["日期", "客戶名稱", "樣品編號", "樣品名稱", "樣品數量"])
-    
-        # ===== session_state 初始化 =====
-        if "form_sample" not in st.session_state:
-            st.session_state.form_sample = {
-                "日期": "",
-                "客戶名稱": "",
-                "樣品編號": "",
-                "樣品名稱": "",
-                "樣品數量": ""
+        samples = {
+            item["sample_id"]: {
+                "日期": item["sample_date"], "客戶名稱": item["customer_name"],
+                "樣品編號": item["sample_id"], "樣品名稱": item["sample_name"],
+                "樣品數量": item["quantity"],
             }
-    
-        # 初始化其他 session_state
-        init_states({
-            "edit_sample_index": None,
-            "delete_sample_index": None,
-            "show_delete_sample_confirm": False,
-            "sample_search_triggered": False,
-            "sample_filtered_df": pd.DataFrame(),
-            "selected_sample_index": None
-        })
-    
-        sample_subtab_form, sample_subtab_search = st.tabs(["☑️ 新增 / 修改", "🔍 搜尋 / 刪除"])
-
-        # ============================================================
-        # 新增 / 修改 / 刪除 樣品（安全版）
-        # ============================================================
-        with sample_subtab_form:
-            st.markdown(
-                "<span style='color:#f1f5f2; font-weight:bold;'>☑️ 新增 / 修改 / 刪除 樣品</span>",
-                unsafe_allow_html=True
+            for item in sorted(
+                list_sample_records(DATABASE_CONFIG),
+                key=lambda r: (str(r["sample_date"] or "").replace("/", "-"), r["sample_id"]),
+                reverse=True,
             )
-        
-            # ===== 狀態初始化 =====
-            if "sample_mode" not in st.session_state:
-                st.session_state.sample_mode = "add"  # add / edit
-            if "edit_sample_index" not in st.session_state:
-                st.session_state.edit_sample_index = None
-            if "form_sample" not in st.session_state:
-                st.session_state.form_sample = {}
-            if "last_selected_sample" not in st.session_state:
-                st.session_state.last_selected_sample = None
-            if "show_delete_sample_confirm" not in st.session_state:
-                st.session_state.show_delete_sample_confirm = False
-            if "delete_sample_index" not in st.session_state:
-                st.session_state.delete_sample_index = None
-        
-        # ============================================================
-        # 表單
-        # ============================================================
-            with st.form("form_sample_tab4"):
-        
-                c1, c2, c3 = st.columns(3)
-        
-                with c1:
-                    sample_date = st.date_input(
-                        "日期",
-                        value=safe_date(st.session_state.form_sample.get("日期")),
-                        key="form_sample_date"
-                    )
-        
-                with c2:
-                    sample_customer = st.text_input(
-                        "客戶名稱",
-                        value=st.session_state.form_sample.get("客戶名稱", ""),
-                        key="form_sample_customer"
-                    )
-        
-                with c3:
-                    sample_code = st.text_input(
-                        "樣品編號",
-                        value=st.session_state.form_sample.get("樣品編號", ""),
-                        key="form_sample_code",
-                        disabled=st.session_state.sample_mode == "edit",
-                    )
-        
-                c4, c5 = st.columns(2)
-        
-                with c4:
-                    sample_name = st.text_input(
-                        "樣品名稱",
-                        value=st.session_state.form_sample.get("樣品名稱", ""),
-                        key="form_sample_name"
-                    )
-        
-                with c5:
-                    sample_qty = st.text_input(
-                        "樣品數量(g)",
-                        value=st.session_state.form_sample.get("樣品數量", ""),
-                        key="form_sample_qty"
-                    )
-        
-                submit = st.form_submit_button(
-                    "💾 儲存修改" if st.session_state.sample_mode == "edit" else "➕ 新增樣品"
-                )
-        
-        # ============================================================
-        # 儲存處理
-        # ============================================================
-            if submit:
-                data = {
-                    "日期": sample_date,
-                    "客戶名稱": sample_customer.strip(),
-                    "樣品編號": sample_code.strip(),
-                    "樣品名稱": sample_name.strip(),
-                    "樣品數量": sample_qty.strip()
-                }
-        
-                if not data["樣品編號"]:
-                    st.warning("⚠️ 請輸入樣品編號")
-                else:
-                    try:
-                        save_sample_record(DATABASE_CONFIG, data, create=st.session_state.sample_mode != "edit")
-                    except SampleError as exc:
-                        st.error(str(exc)); st.stop()
-                    st.session_state["sample_toast"] = {
-                        "msg": f"樣品 {data['樣品編號']} {'已更新' if st.session_state.sample_mode == 'edit' else '新增完成'}",
-                        "icon": "✏️" if st.session_state.sample_mode == "edit" else "🎉",
-                    }
-        
-                    # ===== 重置狀態 =====
-                    st.session_state.sample_mode = "add"
-                    st.session_state.edit_sample_index = None
-                    st.session_state.form_sample = {}
-                    st.session_state.last_selected_sample = None
-        
-                    st.rerun()
-        
-        # ============================================================
-        # 搜尋區 + 修改/刪除分頁
-        # ============================================================
-        with sample_subtab_search:
-            st.markdown('<span style="color:#f1f5f2; font-weight:bold;">🔍 樣品記錄搜尋</span>', unsafe_allow_html=True)
+        }
 
-            if "sample_search_code" not in st.session_state:
-                st.session_state.sample_search_code = ""
-            if "sample_search_customer" not in st.session_state:
-                st.session_state.sample_search_customer = ""
-            if "sample_search_start" not in st.session_state:
-                st.session_state.sample_search_start = None
-            if "sample_search_end" not in st.session_state:
-                st.session_state.sample_search_end = None
-    
-            def filter_sample_records(df_raw, code_kw, customer_kw, start_dt, end_dt):
-                df_f = df_raw.copy()
-    
-                if code_kw.strip():
-                    df_f = df_f[df_f["樣品編號"].astype(str).str.contains(code_kw.strip(), na=False)]
-    
-                if customer_kw.strip():
-                    df_f = df_f[df_f["客戶名稱"].astype(str).str.contains(customer_kw.strip(), na=False)]
-    
-                if start_dt is not None:
-                    df_f = df_f[pd.to_datetime(df_f["日期"], errors="coerce") >= pd.to_datetime(start_dt)]
-    
-                if end_dt is not None:
-                    df_f = df_f[pd.to_datetime(df_f["日期"], errors="coerce") <= pd.to_datetime(end_dt)]
-    
-                return df_f.reset_index(drop=False)
-    
-            with st.form("sample_search_form"):
-                s1, s2, s3, s4 = st.columns(4)
-                with s1:
-                    search_code = st.text_input("樣品編號", value=st.session_state.sample_search_code)
-                with s2:
-                    search_customer = st.text_input("客戶名稱", value=st.session_state.sample_search_customer)
-                with s3:
-                    search_start = st.date_input("供樣日期（起）", value=st.session_state.sample_search_start)
-                with s4:
-                    search_end = st.date_input("供樣日期（迄）", value=st.session_state.sample_search_end)
-    
-                do_search = st.form_submit_button("🔍 搜尋")
-    
-            if do_search:
-                st.session_state.sample_search_code = search_code
-                st.session_state.sample_search_customer = search_customer
-                st.session_state.sample_search_start = search_start
-                st.session_state.sample_search_end = search_end
-                st.session_state.sample_filtered_df = filter_sample_records(
-                    df_sample,
-                    search_code,
-                    search_customer,
-                    search_start,
-                    search_end,
-                )
-                st.session_state.sample_search_triggered = True
-                st.toast("樣品記錄查詢完成", icon="🔎")
-    
-            if st.session_state.get("sample_search_triggered", False):
-                no_condition_input = (
-                    not str(st.session_state.get("sample_search_code", "")).strip()
-                    and not str(st.session_state.get("sample_search_customer", "")).strip()
-                    and st.session_state.get("sample_search_start") is None
-                    and st.session_state.get("sample_search_end") is None
-                )
-                if no_condition_input:
-                    st.session_state.sample_filtered_df = df_sample.reset_index(drop=False)
-    
-                df_show = st.session_state.sample_filtered_df.copy()
-                st.caption(f"目前顯示 {len(df_show)} 筆樣品記錄")
-    
-                if df_show.empty:
+        def sample_form(row=None):
+            editing = row is not None
+            row = row or {}
+            code = row.get("樣品編號", "")
+            prefix = f"sample_edit_{code}" if editing else f"sample_new_{revision}"
+            raw_date = row.get("日期")
+            parsed = pd.to_datetime(raw_date, errors="coerce")
+            initial = None if pd.isna(parsed) else parsed.date()
+            if editing and raw_date and initial is None:
+                st.warning(f"原日期「{raw_date}」無法辨識，請重新選擇日期。")
+            with st.form(prefix, enter_to_submit=False):
+                a, b, c = st.columns(3)
+                day = a.date_input("日期", value=initial if editing else "today", key=prefix+"_date")
+                customer = b.text_input("客戶名稱", row.get("客戶名稱") or "", key=prefix+"_customer")
+                number = c.text_input("樣品編號", code, disabled=editing, key=prefix+"_code")
+                d, e = st.columns(2)
+                name = d.text_input("樣品名稱", row.get("樣品名稱") or "", key=prefix+"_name")
+                qty = e.text_input("樣品數量(g)", str(row.get("樣品數量") or ""), key=prefix+"_qty")
+                submit = st.form_submit_button("💾 儲存修改" if editing else "➕ 新增樣品")
+            if not submit:
+                return
+            if not day and raw_date:
+                st.warning("請確認樣品日期")
+                return
+            sid = code if editing else number.strip()
+            data = {"日期": day, "客戶名稱": customer.strip(), "樣品編號": sid,
+                    "樣品名稱": name.strip(), "樣品數量": qty.strip()}
+            try:
+                save_sample_record(DATABASE_CONFIG, data, create=not editing)
+            except SampleError as exc:
+                st.error(str(exc))
+                return
+            st.session_state.sample_toast = {"msg": f"樣品 {sid} 已更新" if editing else f"已新增樣品 {sid}"}
+            st.session_state.sample_revision = revision + 1
+            st.rerun()
+
+        revision = st.session_state.get("sample_revision", 0)
+        lookup, add = st.tabs(["🔍 查詢 / 修改 / 刪除", "➕ 新增樣品"])
+        with lookup:
+            def clear_sample_search():
+                for field in ("code", "customer", "name", "start", "end"):
+                    st.session_state["sample_filter_" + field] = None if field in ("start", "end") else ""
+                st.session_state.pop("sample_pick", None)
+
+            with st.form("sample_query"):
+                a, b, c = st.columns(3)
+                filters = {
+                    "樣品編號": a.text_input("樣品編號", key="sample_filter_code"),
+                    "客戶名稱": b.text_input("客戶名稱", key="sample_filter_customer"),
+                    "樣品名稱": c.text_input("樣品名稱", key="sample_filter_name"),
+                }
+                d, e = st.columns(2)
+                start = d.date_input("供樣日期（起）", value=None, key="sample_filter_start")
+                end = e.date_input("供樣日期（迄）", value=None, key="sample_filter_end")
+                search, reset = st.columns(2)
+                if search.form_submit_button("🔍 查詢"):
+                    st.session_state.pop("sample_pick", None)
+                reset.form_submit_button("清除條件，顯示全部", on_click=clear_sample_search)
+
+            if start and end and start > end:
+                st.warning("供樣起日不能晚於迄日")
+            else:
+                matches = {}
+                for sid, row in samples.items():
+                    if any(kw.strip().casefold() not in str(row[field] or "").casefold()
+                           for field, kw in filters.items()):
+                        continue
+                    if start or end:
+                        dt = pd.to_datetime(row["日期"], errors="coerce")
+                        if pd.isna(dt) or (start and dt.date() < start) or (end and dt.date() > end):
+                            continue
+                    matches[sid] = row
+
+                st.caption(f"共 {len(matches)} 筆樣品記錄")
+                if not matches:
                     render_empty_state("查無資料")
                 else:
-                    st.dataframe(
-                        customer_display.frame(df_show[["日期", "客戶名稱", "樣品編號", "樣品名稱", "樣品數量"]].reset_index(drop=True)),
-                        use_container_width=True
+                    display = customer_display.frame(pd.DataFrame(matches.values()))
+                    st.dataframe(display, hide_index=True, use_container_width=True, height=220)
+                    labels = {
+                        r["樣品編號"]: f"{r['樣品編號']}｜{r['樣品名稱']}｜{r['客戶名稱']}｜{r['日期']}"
+                        for r in display.to_dict("records")
+                    }
+                    selected = st.selectbox(
+                        "選擇要修改或刪除的樣品", list(matches), index=None,
+                        placeholder="選擇樣品後，下方會顯示修改表單",
+                        format_func=lambda sid: labels.get(sid, ""), key="sample_pick",
                     )
-    
-                    options = [
-                        f"{row['日期']}｜{row['樣品編號']}｜{row['樣品名稱']}"
-                        for _, row in df_show.iterrows()
-                    ]
-    
-                    edit_tab, delete_tab = st.tabs(["✏️ 修改", "🗑️ 刪除"])
-    
-                    with edit_tab:
-                        selected_edit = st.selectbox(
-                            "選擇要修改的樣品",
-                            [""] + options,
-                            index=0,
-                            key="select_sample_for_edit_tab4",
-                        )
-                        if st.button("載入到上方表單", key="load_sample_to_form_tab4"):
-                            if not selected_edit:
-                                st.warning("⚠️ 請先選擇要修改的樣品")
-                            else:
-                                idx = options.index(selected_edit)
-                                real_index = int(df_show.iloc[idx]["index"])
-                                st.session_state.sample_mode = "edit"
-                                st.session_state.edit_sample_index = real_index
-                                st.session_state.form_sample = df_sample.loc[real_index].to_dict()
-                                st.session_state["sample_toast"] = {
-                                    "msg": "已載入資料，請到上方表單修改後按「💾 儲存修改」",
-                                    "icon": "✅"
-                                }
-                                st.rerun()
-    
-                    with delete_tab:
-                        selected_delete = st.selectbox(
-                            "選擇要刪除的樣品",
-                            [""] + options,
-                            index=0,
-                            key="select_sample_for_delete_tab4",
-                        )
-                        if st.button("🗑️ 刪除選取樣品", key="delete_selected_sample_tab4"):
-                            if not selected_delete:
-                                st.warning("⚠️ 請先選擇要刪除的樣品")
-                            else:
-                                idx = options.index(selected_delete)
-                                real_index = int(df_show.iloc[idx]["index"])
-                                row = df_sample.loc[real_index]
+                    if selected in matches:
+                        sample_form(matches[selected])
+                        with st.expander("🗑️ 刪除樣品"):
+                            confirmed = st.checkbox(f"確認停用樣品 {selected}", key=f"archive_confirm_{selected}")
+                            if st.button("確認刪除", disabled=not confirmed, key=f"archive_sample_{selected}"):
                                 try:
-                                    archive_sample_record(DATABASE_CONFIG, row["樣品編號"], reason="使用者從樣品記錄停用")
+                                    archive_sample_record(DATABASE_CONFIG, selected, reason="使用者從樣品記錄停用")
                                 except SampleError as exc:
-                                    st.error(str(exc)); st.stop()
-                                st.session_state.sample_filtered_df = pd.DataFrame()
-                                st.session_state.sample_mode = "add"
-                                st.session_state.edit_sample_index = None
-                                st.session_state.form_sample = {}
-                                st.session_state["sample_toast"] = {"msg": f"已刪除樣品 {row['樣品編號']}", "icon": "🗑️"}
-                                st.rerun()
-            else:
-                st.caption("請先設定條件後按「🔍 搜尋」；若條件留白再按搜尋，會顯示全部樣品記錄。")
-                        
+                                    st.error(str(exc))
+                                else:
+                                    st.session_state.sample_toast = {"msg": f"已停用樣品 {selected}"}
+                                    st.session_state.sample_revision = revision + 1
+                                    st.rerun()
+        with add:
+            sample_form()
+
 # ======== 庫存區分頁 =========
 elif menu == "庫存區":
 
