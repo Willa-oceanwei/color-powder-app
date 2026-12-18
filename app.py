@@ -10653,7 +10653,7 @@ elif menu == "查詢區":
                     if selected in matches:
                         sample_form(matches[selected])
                         with st.expander("🗑️ 刪除樣品"):
-                            confirmed = st.checkbox(f"確認停用樣品 {selected}", key=f"archive_confirm_{selected}")
+                            confirmed = st.toggle(f"確認停用樣品 {selected}", key=f"archive_confirm_{selected}")
                             if st.button("確認刪除", disabled=not confirmed, key=f"archive_sample_{selected}"):
                                 try:
                                     archive_sample_record(DATABASE_CONFIG, selected, reason="使用者從樣品記錄停用")
