@@ -11,6 +11,7 @@ from .product_transaction_report import product_transactions, product_price_chan
 from .shipment_print import display_price
 from .shipment_repository import ShipmentError
 from .shipment_ui import COMPACT_STYLE
+from .transaction_shortcuts import submit_on_enter
 
 
 def taiwan_timestamp(value):
@@ -80,12 +81,17 @@ def render_product_transactions(config):
     .history-stat span {font-size:12px;line-height:1.4;color:#bed1df;}
     </style>''')
     st.subheader("貨品交易明細")
-    with st.form("product_history_filters"):
+    with st.form("product_history_filters", enter_to_submit=True):
         code_col, start_col, end_col, submit_col = st.columns([2, 1, 1, 0.7], vertical_alignment="bottom")
-        code = code_col.text_input("貨品／配方編號", key="product_history_code").strip()
+        code = code_col.text_input("貨品／配方編號", key="product_history_code",
+                                   placeholder="輸入編號後按 Enter 查詢").strip()
         start = start_col.date_input("起始出貨日期（選填）", value=None, key="product_history_start")
         end = end_col.date_input("結束出貨日期（選填）", value=None, key="product_history_end")
         submitted = submit_col.form_submit_button("查詢", use_container_width=True)
+        submit_on_enter(
+            ".st-key-product_history_start, .st-key-product_history_end",
+            '[data-testid="stFormSubmitButton"] button',
+        )
     expand_family = st.toggle("包含相關配方", key="product_history_expand_family")
     previous = st.session_state.get("product_history_result")
     scope_changed = (previous and previous["config"] == repr(config)

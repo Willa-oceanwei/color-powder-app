@@ -14,6 +14,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from .transaction_shortcuts import submit_on_enter
 from .customer_display import CustomerDisplay
 from .customer_repository import list_customers, customer_display_name
 from .receivable_report import (
@@ -157,8 +158,15 @@ def render_report(config, *, title="應收帳款明細表"):
         document.getElementById('close-filters').addEventListener('click',closeFilters);
         document.addEventListener('keydown',event=>{if(event.key==='Escape')closeFilters();});
         </script></body></html>''', height=34, scrolling=False)
-        # Keep query controls independent of Streamlit's nested form lifecycle.
-        # Only the preview button below replaces the saved report.
+        # The customer dropdown needs its own Enter handling because the native
+        # select consumes Enter to commit the highlighted option.
+        if title == "客戶交易明細":
+            submit_on_enter(
+                ".st-key-receivable_customer_start, .st-key-receivable_customer_end, "
+                ".st-key-receivable_report_start, .st-key-receivable_report_end",
+                ".st-key-receivable_preview button",
+            )
+            st.caption("選擇客戶或輸入日期後，按 Enter 查詢。")
         with st.container():
             only_unsettled = title == "應收帳款明細表" and st.toggle(
                 "本月全部未結清帳款", key="receivable_whole_month",
