@@ -29,6 +29,7 @@ def taiwan_timestamp(value):
 
 def _query_help():
     with st.popover("查詢說明", use_container_width=True):
+        st.write("基本資料只顯示單一編號。選擇全部時採輸入的編號。最近出貨日與調價日涵蓋所有客戶及全部期間，調價日只計已生效且價格有變動的預告報價。")
         st.write("以出貨明細查詢；同主編號有不同字母尾碼時，可選單一編號或全部列出，作廢單不列入。")
         st.write("勾選「包含相關配方」，會納入已登記原始配方的關聯，以及字母和 -1 等尾碼。"
                  "五位數的主編號按後四碼找相關配方，例如 52814 會查到 82814M-1。"
@@ -87,15 +88,18 @@ def _render_product_card(config, result, code, latest, notices):
         ("最近出貨日", latest.get("shipment_date") or "尚無紀錄"),
         ("最近價格調整日", adjustment if notices is not None else "讀取失敗"),
     )
-    note = "全部期間 · 所有客戶 · 調價日依已生效的預告報價"
+    note = ""
     if summary is None:
-        note = "貨品主檔讀取失敗，請重新查詢 · " + note
+        note = "主檔讀取失敗"
     elif not summary:
-        note = ("查無貨品主檔，品名取自最近出貨單" if name else "查無貨品主檔") + " · " + note
+        note = "查無貨品主檔，品名取自最近出貨單" if name else "查無貨品主檔"
     values = "".join(f"<div><span>{label}</span><strong>{escape(str(value))}</strong></div>"
                      for label, value in fields)
-    st.markdown(f'<div class="history-product"><b>貨品基本資料　{escape(code)}　{escape(str(name))}</b>'
-                f'<div>{values}</div><span>{note}</span></div>', unsafe_allow_html=True)
+    identity = f"<strong>{escape(code)}　{escape(str(name))}</strong>"
+    if note:
+        identity += f"<small>{note}</small>"
+    st.markdown(f'<div class="history-product"><div><span>貨品編號／品名</span>{identity}</div>'
+                f'{values}</div>', unsafe_allow_html=True)
 
 
 def render_product_transactions(config):
@@ -104,21 +108,34 @@ def render_product_transactions(config):
     .main:has(#product-history-page) .block-container,
     .stApp:has(.erp-title) .main:has(#product-history-page) .block-container {margin-top:0!important;padding-top:28px!important;}
     .main:has(#product-history-page) :is([data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"]) {margin:0!important;display:flow-root;}
-    .history-product {background:#132b3b;color:#fff;border:1px solid #36576d;border-radius:10px;padding:12px 16px;overflow-wrap:anywhere;}
-    .history-product > div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:10px;margin:8px 0;}
-    .history-product span {font-size:13px;color:#bed1df;}
-    .history-product strong {display:block;font-size:17px;}
-    .history-tags {display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
-    .history-tag {background:#152c3d;border:1px solid #36576d;border-radius:6px;padding:5px 10px;font-size:13px;line-height:1.4;color:#d7ebf8;}
-    .history-tag strong {color:#fff;margin-left:6px;}
-    .history-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-width:34rem;margin:2px 0 8px;}
-    .history-stat {padding:5px 10px;border:1px solid #36576d;border-radius:7px;background:#132b3b;}
-    .history-stat:nth-child(2) {background:#15322c;border-color:#387564;}
-    .history-stat:nth-child(3) {background:#2a2440;border-color:#655483;}
-    .history-stat strong {display:block;font-size:20px;line-height:1.2;color:#fff;}
-    .history-stat span {font-size:12px;line-height:1.4;color:#bed1df;}
+    .stMain:has(#product-history-page) [data-testid="stForm"] {
+        background:transparent!important;border:0!important;padding:4px 0 10px!important;}
+    .stMain:has(#product-history-page) [data-testid="stForm"] [data-testid="stElementContainer"]:has(iframe) {
+        display:none!important;}
+    @media(min-width:769px) {
+        .stMain:has(#product-history-page) [data-testid="stForm"] [data-testid="stHorizontalBlock"] {
+            display:grid!important;grid-template-columns:1fr 1fr 1fr minmax(88px,0.45fr);align-items:end;}
+        .stMain:has(#product-history-page) [data-testid="stForm"] [data-testid="stColumn"] {
+            width:100%!important;min-width:0!important;}
+    }
+    .history-counts {padding:8px 0 18px;color:#b6cada;font-size:14px;line-height:20px;}
+    .stMain:has(#product-history-page) .st-key-product_history_expand_family label p {color:#d5e5f0!important;}
+    .history-product {display:grid;grid-template-columns:1.6fr 1fr .8fr 1fr 1.15fr;
+        align-items:start;gap:14px;background:#112332;border:1px solid #2c4354;border-radius:8px;
+        padding:14px 18px;margin:4px 0 12px;overflow-wrap:anywhere;line-height:1.4;}
+    .history-product span,.history-product small {display:block;color:#a5bac9;font-size:13px;}
+    .history-product strong {display:block;color:#f3f8fb;font-size:16px;margin-top:4px;}
+    .history-product small {margin-top:3px;font-size:12px;}
+    @media(max-width:1050px) {
+        .history-product {grid-template-columns:repeat(2,minmax(0,1fr));}
+        .history-product > div:first-child {grid-column:1/-1;}
+    }
     </style>''')
-    st.subheader("貨品&交易明細")
+    title, related, help_col = st.columns([4, 1.6, 1], vertical_alignment="center")
+    title.subheader("貨品&交易明細")
+    expand_family = related.toggle("包含相關配方", key="product_history_expand_family")
+    with help_col:
+        _query_help()
     with st.form("product_history_filters", enter_to_submit=True):
         code_col, start_col, end_col, submit_col = st.columns([2, 1, 1, 0.7], vertical_alignment="bottom")
         code = code_col.text_input("貨品／配方編號", key="product_history_code",
@@ -130,8 +147,6 @@ def render_product_transactions(config):
             ".st-key-product_history_start, .st-key-product_history_end",
             '[data-testid="stFormSubmitButton"] button',
         )
-    card = st.container()
-    expand_family = st.toggle("包含相關配方", key="product_history_expand_family")
     previous = st.session_state.get("product_history_result")
     scope_changed = (previous and previous["config"] == repr(config)
                      and expand_family != previous.get("expand_family", False))
@@ -163,9 +178,6 @@ def render_product_transactions(config):
                 "rows": rows, "all_rows": all_rows, "price_changes": prices, "price_notices": notices, "epoch": epoch}
     result = st.session_state.get("product_history_result")
     if not result or result["config"] != repr(config):
-        _, help_col = st.columns([5, 1])
-        with help_col:
-            _query_help()
         return
     family_rows = result["rows"]
     rows = family_rows
@@ -195,23 +207,7 @@ def render_product_transactions(config):
         hint = f"最近出貨：{latest['shipment_date']}" if latest else "有價格紀錄"
         st.info(f"查無 {result['code']} 的交易；相近編號 {chosen_code} {hint}")
     card_code = result["code"] if chosen_code == "__all__" or len(matching_codes) < 2 else chosen_code
-    with card:
-        _render_product_card(config, result, card_code, latest_by_code.get(card_code, {}), price_notices)
-    scope_label = f"{result['code']} 等 {len(matching_codes)} 個編號" if chosen_code == "__all__" else chosen_code
-    if result["start"] and result["end"]:
-        period = f"{result['start']} ～ {result['end']}"
-    elif result["start"]:
-        period = f"{result['start']} 起"
-    elif result["end"]:
-        period = f"截至 {result['end']}"
-    else:
-        period = "全部期間"
-    scope_col, help_col = st.columns([5, 1], vertical_alignment="center")
-    with scope_col:
-        st.markdown(f'<div class="history-tags"><span class="history-tag">編號<strong>{escape(scope_label)}</strong></span>'
-                    f'<span class="history-tag">{escape(period)}</span></div>', unsafe_allow_html=True)
-    with help_col:
-        _query_help()
+    _render_product_card(config, result, card_code, latest_by_code.get(card_code, {}), price_notices)
     if not family_rows:
         _render_price_notices(price_notices, chosen_code)
         st.info("沒有符合條件的出貨記錄")
@@ -235,16 +231,14 @@ def render_product_transactions(config):
         table_col = st.container()
     visible = [row for row in rows if not selected or row["customer_id"] in selected]
     with table_col:
-        _render_price_notices(price_notices, chosen_code, selected)
         if selected and len(latest_by_code) > 1:
             latest_customer = next((row for row in result.get("all_rows", family_rows) if row["customer_id"] in selected), None)
             if latest_customer:
                 st.caption(f"所選客戶最近一筆出貨：{latest_customer['customer_id']} · {latest_customer['code']} · {latest_customer['shipment_date']}（全部期間）")
         stats = ((len(visible), "筆明細"), (len({r['shipment_id'] for r in visible}), "張出貨單"),
                  (len({r['customer_id'] for r in visible}), "位客戶"))
-        st.markdown('<div class="history-stats">' + ''.join(
-            f'<div class="history-stat"><strong>{count}</strong><span>{label}</span></div>'
-            for count, label in stats) + '</div>', unsafe_allow_html=True)
+        counts_text = "　·　".join(f"{count} {label}" for count, label in stats)
+        st.markdown(f'<div class="history-counts">{counts_text}</div>', unsafe_allow_html=True)
         labels = {"shipment_date": "出貨日期", "created_at": "登錄時間（台灣）", "shipment_number": "出貨單號",
                   "customer_id": "客戶編號", "customer_name": "客戶名稱", "code": "貨品／配方編號", "name": "品名",
                   "quantity": "數量", "unit": "單位", "price": "單價", "amount": "明細金額", "tax_mode": "課稅方式",
@@ -256,6 +250,7 @@ def render_product_transactions(config):
             st.dataframe(frame.rename(columns=labels), hide_index=True, use_container_width=True,
                          height=min(550, max(150, 36 * (len(visible) + 1))))
         with price_tab:
+            _render_price_notices(price_notices, chosen_code, selected)
             st.caption("同一編號、客戶、單位及課稅方式分別比較；第一筆註記初始售價，後續僅列變價記錄。")
             changes = [row for row in result.get("price_changes", [])
                        if (not selected or row["customer_id"] in selected)
