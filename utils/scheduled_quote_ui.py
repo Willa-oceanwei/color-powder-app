@@ -139,7 +139,7 @@ def render_scheduled_quotes(config):
             with help_col.popover("?", help="報價提醒說明"), st.container(key="scheduled_quote_reminder_help"):
                 st.markdown(
                     "**補登已出貨的報價**　請保持啟用並填寫實際生效日，"
-                    "之後可在「貨品交易明細表」查到這筆價格紀錄。\n\n"
+                    "之後可在「貨品&交易明細」查到這筆價格紀錄。\n\n"
                     "**啟用後**　報價生效後，編輯相同客戶、相同貨號的出貨單會顯示提醒，"
                     "單價由你確認。\n\n"
                     "**停用後**　這筆資料仍保留在「預告報價」管理頁。"

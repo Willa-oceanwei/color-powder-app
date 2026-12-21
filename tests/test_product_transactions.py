@@ -228,6 +228,7 @@ def test_price_notice_prefers_dated_quotes_and_falls_back_to_first_sale(config, 
     app.date_input(key="product_history_start").set_value(date(2026, 10, 1))
     search(app, "32336B")
     assert not app.exception
+    assert any("最近價格調整日</span><strong>2026-11-24" in row.value for row in app.markdown)
     assert any("115/11/24 價格調整" in notice.value and "從 880 元/kg 調為 950 元/kg" in notice.value
                for notice in app.info)
     assert any("從 800 元/kg 調為 880 元/kg" in row.value for row in app.markdown)
@@ -341,6 +342,8 @@ def test_related_code_picker_all_customers_latest_and_price_groups(config, monke
     customer_toggles(app)[0].set_value(True).run()
     assert any("所選客戶最近一筆出貨：C01 · 69960M" in item.value for item in app.caption)
     app.selectbox(key=picker.key).set_value("69960M").run()
+    assert any('class="history-product"' in item.value and "69960M" in item.value and "2026-11-01" in item.value
+               for item in app.markdown)
     assert set(app.tabs[0].dataframe[0].value["貨品／配方編號"]) == {"69960M"}
     app.selectbox(key=picker.key).set_value("__all__").run()
     assert set(app.tabs[0].dataframe[0].value["貨品／配方編號"]) == {"69960", "69960A", "69960M"}
@@ -362,3 +365,22 @@ def test_single_suffix_match_shows_actual_code_in_details_and_prices(config):
     assert any("相近編號 69960A" in item.value for item in app.info)
     assert set(app.tabs[0].dataframe[0].value["貨品／配方編號"]) == {"69960A"}
     assert set(app.tabs[1].dataframe[0].value["貨品／配方編號"]) == {"69960A"}
+
+
+def test_product_card_exact_master_and_unfiltered_dates(config):
+    from utils.product_repository import save_product
+
+    save_product(config, dict(product_id="P1", name="藍色粉", category="色粉", base_unit="KG", sales_unit="包"))
+    app = history_app(config)
+    search(app, "p1")
+    card = next(item.value for item in app.markdown if 'class="history-product"' in item.value)
+    assert "藍色粉" in card and ">色粉<" in card and ">KG<" in card
+    assert card.count("尚無紀錄") == 2
+    shipment(config, "01", day="2026-08-10")
+    app.date_input(key="product_history_end").set_value(date(2026, 7, 1))
+    search(app, "P1")
+    card = next(item.value for item in app.markdown if 'class="history-product"' in item.value)
+    assert "2026-08-10" in card and "藍色粉" in card and "歷史品名" not in card
+    assert not app.dataframe
+    search(app, "UNKNOWN")
+    assert any("查無貨品主檔" in item.value and "藍色粉" not in item.value for item in app.markdown)

@@ -7,6 +7,7 @@ from html import escape
 import pandas as pd
 import streamlit as st
 
+from .product_repository import ProductError, get_product
 from .product_transaction_report import product_transactions, product_price_changes, product_price_notices
 from .shipment_print import display_price
 from .shipment_repository import ShipmentError
@@ -64,12 +65,49 @@ def _render_price_notices(notices, chosen_code, customers=()):
                 st.write(_price_notice_text(notice))
 
 
+def _render_product_card(config, result, code, latest, notices):
+    # Keep only display fields, scoped to this search and exact product.
+    products = result.setdefault("product_summaries", {})
+    if code not in products:
+        try:
+            product = get_product(config, code)
+            products[code] = {key: product.get(key) for key in ("name", "category", "base_unit")}
+        except ProductError:
+            products[code] = {}
+        except Exception:
+            products[code] = None
+    summary = products[code]
+    product = summary or {}
+    name = product.get("name") or latest.get("name") or ""
+    adjustment = max((item["date"] for item in notices or []
+                      if item["code"] == code and item["kind"] == "價格調整"), default="尚無紀錄")
+    fields = (
+        ("類別", product.get("category") or "—"),
+        ("基本單位", product.get("base_unit") or "—"),
+        ("最近出貨日", latest.get("shipment_date") or "尚無紀錄"),
+        ("最近價格調整日", adjustment if notices is not None else "讀取失敗"),
+    )
+    note = "全部期間 · 所有客戶 · 調價日依已生效的預告報價"
+    if summary is None:
+        note = "貨品主檔讀取失敗，請重新查詢 · " + note
+    elif not summary:
+        note = ("查無貨品主檔，品名取自最近出貨單" if name else "查無貨品主檔") + " · " + note
+    values = "".join(f"<div><span>{label}</span><strong>{escape(str(value))}</strong></div>"
+                     for label, value in fields)
+    st.markdown(f'<div class="history-product"><b>貨品基本資料　{escape(code)}　{escape(str(name))}</b>'
+                f'<div>{values}</div><span>{note}</span></div>', unsafe_allow_html=True)
+
+
 def render_product_transactions(config):
     st.html(COMPACT_STYLE.replace("shipment-page", "product-history-page"))
     st.html('''<style>
     .main:has(#product-history-page) .block-container,
     .stApp:has(.erp-title) .main:has(#product-history-page) .block-container {margin-top:0!important;padding-top:28px!important;}
     .main:has(#product-history-page) :is([data-testid="stMarkdownContainer"], [data-testid="stCaptionContainer"]) {margin:0!important;display:flow-root;}
+    .history-product {background:#132b3b;color:#fff;border:1px solid #36576d;border-radius:10px;padding:12px 16px;overflow-wrap:anywhere;}
+    .history-product > div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:10px;margin:8px 0;}
+    .history-product span {font-size:13px;color:#bed1df;}
+    .history-product strong {display:block;font-size:17px;}
     .history-tags {display:flex;flex-wrap:wrap;gap:8px;align-items:center;}
     .history-tag {background:#152c3d;border:1px solid #36576d;border-radius:6px;padding:5px 10px;font-size:13px;line-height:1.4;color:#d7ebf8;}
     .history-tag strong {color:#fff;margin-left:6px;}
@@ -80,7 +118,7 @@ def render_product_transactions(config):
     .history-stat strong {display:block;font-size:20px;line-height:1.2;color:#fff;}
     .history-stat span {font-size:12px;line-height:1.4;color:#bed1df;}
     </style>''')
-    st.subheader("貨品交易明細")
+    st.subheader("貨品&交易明細")
     with st.form("product_history_filters", enter_to_submit=True):
         code_col, start_col, end_col, submit_col = st.columns([2, 1, 1, 0.7], vertical_alignment="bottom")
         code = code_col.text_input("貨品／配方編號", key="product_history_code",
@@ -92,6 +130,7 @@ def render_product_transactions(config):
             ".st-key-product_history_start, .st-key-product_history_end",
             '[data-testid="stFormSubmitButton"] button',
         )
+    card = st.container()
     expand_family = st.toggle("包含相關配方", key="product_history_expand_family")
     previous = st.session_state.get("product_history_result")
     scope_changed = (previous and previous["config"] == repr(config)
@@ -155,6 +194,9 @@ def render_product_transactions(config):
         latest = latest_by_code.get(chosen_code)
         hint = f"最近出貨：{latest['shipment_date']}" if latest else "有價格紀錄"
         st.info(f"查無 {result['code']} 的交易；相近編號 {chosen_code} {hint}")
+    card_code = result["code"] if chosen_code == "__all__" or len(matching_codes) < 2 else chosen_code
+    with card:
+        _render_product_card(config, result, card_code, latest_by_code.get(card_code, {}), price_notices)
     scope_label = f"{result['code']} 等 {len(matching_codes)} 個編號" if chosen_code == "__all__" else chosen_code
     if result["start"] and result["end"]:
         period = f"{result['start']} ～ {result['end']}"
