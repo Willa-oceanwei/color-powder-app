@@ -505,3 +505,57 @@ def test_browser_navigation_preserves_full_print_snapshot(config):
         assert '.sheet{display:block!important' in html
         assert 'fetch(' not in html and 'window.parent.postMessage' not in html
 
+
+def test_paid_filter_uses_month_end_without_extending_statement_dates(config):
+    paid = shipment(config)
+    partial = shipment(config)
+    later = shipment(config, "A02")
+    shipment(config, "A03", shipment_date="2026-10-20")
+    receipt(config, paid, 60, "2026-10-03")
+    final = receipt(config, get_shipment(config, paid["id"]), 150, "2026-10-31")
+    receipt(config, partial, 90, "2026-10-25")
+    receipt(config, later, 210, "2026-11-01")
+
+    def preview(hide=True):
+        return {d["id"]: d for row in build_statements(config, "2026-10-01", "2026-10-10",
+                                                      hide_paid=hide) for d in row["documents"]}
+
+    assert set(preview()) == {partial["id"], later["id"]}
+    assert preview()[partial["id"]]["received"] == "0"
+    assert preview(False)[paid["id"]]["received"] == "60"
+    void_receipt(config, final["id"], "誤登")
+    assert paid["id"] in preview()
+
+
+def test_month_paid_after_return_excludes_paired_credit(config):
+    d = shipment(config)
+    save_sales_return(config, return_id=str(uuid4()), shipment_id=d["id"], shipment_version=d["version"],
+                      return_date="2026-10-02", reason="Test return", quantities={1: "1"})
+    receipt(config, get_shipment(config, d["id"]), 105, "2026-10-28")
+    assert not build_statements(config, "2026-10-01", "2026-10-10", hide_paid=True)
+    assert len(build_statements(config, "2026-10-01", "2026-10-10")[0]["documents"]) == 2
+
+
+def test_switching_report_does_not_reuse_unfiltered_transaction_preview(config):
+    receipt(config, shipment(config), 210, "2026-10-29")
+    root = str(Path(__file__).resolve().parents[1])
+    app = AppTest.from_string(f'''import sys
+sys.path.insert(0, {root!r})
+from pathlib import Path
+import streamlit as st
+from utils.database import DatabaseConfig
+from utils.receivable_ui import render_report
+title = st.radio("Report", {["客戶交易明細", "應收帳款明細表"]!a})
+render_report(DatabaseConfig(backend="sqlite", path=Path({str(config.path)!r})), title=title)
+''').run(timeout=30)
+    assert not app.exception, [e.value for e in app.exception]
+    app.date_input[0].set_value(date(2026, 10, 1))
+    app.date_input[1].set_value(date(2026, 10, 5))
+    app.button(key="receivable_preview").click().run()
+    assert len(app.session_state["receivable_pages"]) == 1
+    app.radio[0].set_value("應收帳款明細表").run()
+    assert "receivable_pages" not in app.session_state
+    assert "receivable_exports" not in app.session_state
+    app.button(key="receivable_preview").click().run()
+    assert not app.exception and app.session_state["receivable_pages"] == []
+    assert "排除已付清" in app.session_state["receivable_report_scope"]

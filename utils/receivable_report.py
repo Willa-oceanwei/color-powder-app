@@ -1,5 +1,7 @@
 """Read-only customer shipment statements; no inferred payment balances."""
 
+from calendar import monthrange
+from datetime import date
 import json
 import re
 from collections import defaultdict
@@ -60,6 +62,11 @@ def build_statements(config, start, end, customer_start="", customer_end="", hid
         key = statement_customer_sort_key(code)
         return (lower is None or lower <= key) and (upper is None or key <= upper)
 
+    # Keep the report period and displayed receipts exact. Only the paid filter
+    # looks ahead to the last day of the selected ending month.
+    cutoff = date.fromisoformat(end)
+    month_end = cutoff.replace(day=monthrange(cutoff.year, cutoff.month)[1]).isoformat()
+
     # One SELECT snapshots headers and lines, rather than a query per shipment.
     with connect_from_config(config) as conn:
         customer_query = "SELECT customer_id,name,contact,phone,fax,tax_id,1 AS in_master FROM customers"
@@ -82,33 +89,49 @@ def build_statements(config, start, end, customer_start="", customer_end="", hid
                        s.payload_json,s.net_amount,s.tax_amount,s.total_amount,i.line_number,i.payload_json AS item_json,
                        (SELECT COALESCE(SUM(CAST(r.amount AS INTEGER)),0) FROM shipment_receipts r
                         WHERE r.shipment_id=s.id AND r.status='active' AND r.receipt_date<=?) AS received,
+                       CASE WHEN ? THEN (
+                           SELECT COALESCE(SUM(CAST(r.amount AS INTEGER)),0) FROM shipment_receipts r
+                           WHERE r.shipment_id=s.id AND r.status='active' AND r.receipt_date<=?
+                       ) END AS month_received,
+                       CASE WHEN ? THEN (
+                           SELECT COALESCE(SUM(CAST(t.total_amount AS INTEGER)),0) FROM sales_returns t
+                           WHERE t.shipment_id=s.id AND t.status='active' AND t.return_date<=?
+                       ) END AS month_returned,
                        NULL AS original_number
                 FROM shipment_orders s JOIN shipment_order_items i ON i.shipment_id=s.id
                 WHERE s.status='draft' AND s.shipment_date BETWEEN ? AND ?
                 UNION ALL
                 SELECT r.id,r.return_number,r.return_date,s.customer_id,s.customer_name,s.payload_json,
-                       r.net_amount,r.tax_amount,r.total_amount,i.key,i.value,0,r.shipment_number
+                       r.net_amount,r.tax_amount,r.total_amount,i.key,i.value,0,NULL,NULL,r.shipment_number
                 FROM sales_returns r JOIN shipment_orders s ON s.id=r.shipment_id JOIN json_each(r.items_json) i
                 WHERE r.status='active' AND r.return_date BETWEEN ? AND ?
             )
             SELECT * FROM transactions """
             + where + " ORDER BY customer_id,transaction_date,original_number IS NOT NULL,number,id,line_number",
-            (end, start, end, start, end, *args)))
+            (end, int(hide_paid), month_end, int(hide_paid), month_end, start, end, start, end, *args)))
     grouped = {c["customer_id"]: dict(customer_id=c["customer_id"], customer_name=c["name"],
                start=start, end=end, documents=[], **{key: c.get(key) or "" for key in ("contact", "phone", "fax", "tax_id")})
                for c in customers if c["in_master"]}
     master_ids = set(grouped)
     documents = {}
     excluded, paid_customers = set(), set()
+    settled_numbers = set()
     for row in records:
         if row["id"] in excluded:
             continue
         header = json.loads(row["payload_json"]) if row["id"] not in documents else None
         is_return = row["original_number"] is not None
-        if (hide_paid or only_unsettled) and not is_return and header and header.get("paid_in_full") in (True, 1):
-            excluded.add(row["id"])
-            paid_customers.add(row["customer_id"])
+        if hide_paid and is_return and row["original_number"] in settled_numbers:
             continue
+        if (hide_paid or only_unsettled) and not is_return and header:
+            marked = header.get("paid_in_full") in (True, 1)
+            received = Decimal(row["month_received"] or 0)
+            due = Decimal(row["total_amount"]) - Decimal(row["month_returned"] or 0)
+            if marked or (hide_paid and received > 0 and received >= due):
+                excluded.add(row["id"])
+                settled_numbers.add(row["number"])
+                paid_customers.add(row["customer_id"])
+                continue
         statement = grouped.setdefault(row["customer_id"], dict(customer_id=row["customer_id"], customer_name=row["customer_name"],
                     start=start, end=end, documents=[]))
         if row["id"] not in documents:

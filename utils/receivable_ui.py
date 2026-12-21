@@ -138,6 +138,10 @@ def render_monthly_receipt_summary(config):
 
 @st.fragment
 def render_report(config, *, title="應收帳款明細表"):
+    if st.session_state.get("receivable_preview_title") != title:
+        for key in ("receivable_pages", "receivable_exports", "receivable_report_scope", "receivable_payment_filters"):
+            st.session_state.pop(key, None)
+        st.session_state.receivable_preview_title = title
     customers = list_customers(config, include_inactive=True)
     names = {c["customer_id"]: customer_display_name(c) for c in customers}
     codes = [""] + sorted(names, key=statement_customer_sort_key)
@@ -195,10 +199,13 @@ def render_report(config, *, title="應收帳款明細表"):
             hide_empty = only_unsettled or hide_col.toggle("本期未交易者不顯示", value=True, key="receivable_hide_empty")
             hide_paid = not only_unsettled and title == "應收帳款明細表" and paid_col.toggle(
                 "已付清者不顯示", value=True, key="receivable_hide_paid",
-                help="排除出貨單已勾選「已付清」的單據；同一客戶仍有其他單據時會繼續顯示。",
+                help="隱藏已註記付清，或截至結束帳款日期當月底已收清的出貨單。部分付款仍列出。",
             )
             submitted = st.button("預覽", key="receivable_preview", type="primary", use_container_width=True)
-    if submitted:
+    filters = (hide_paid, only_unsettled)
+    if submitted or (title == "應收帳款明細表" and "receivable_pages" in st.session_state
+                     and st.session_state.get("receivable_payment_filters") != filters):
+        st.session_state.receivable_payment_filters = filters
         st.session_state.pop("receivable_exports", None)
         try:
             statements = build_statements(config, start, end, lower, upper, hide_empty,
@@ -212,7 +219,7 @@ def render_report(config, *, title="應收帳款明細表"):
             st.session_state.pop("receivable_report_scope", None)
         else:
             customer_scope = "全部客戶" if only_unsettled else f"{lower or '不限'} ～ {upper or '不限'}"
-            status = " · 僅未結清" if only_unsettled else " · 排除已付清" if hide_paid else ""
+            status = " · 僅未結清" if only_unsettled else f" · 排除已付清（含 {end:%Y/%m} 月底前收清）" if hide_paid else ""
             st.session_state.receivable_report_scope = f"{customer_scope} · {start:%Y/%m/%d} ～ {end:%Y/%m/%d} · {paper}{status}"
             st.session_state.receivable_report_unsettled = only_unsettled
             st.session_state.receivable_pages = pages

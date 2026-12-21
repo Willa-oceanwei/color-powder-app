@@ -109,6 +109,10 @@ def test_report_preview_defaults_to_hide_marked_and_can_include_them(paid_data):
     assert not app.exception and len(app.session_state["receivable_pages"]) == 1
     assert app.session_state["receivable_pages"][0]["statement"]["total"] == "210"
     app.toggle(key="receivable_hide_paid").set_value(False).run()
+    assert len(app.session_state["receivable_pages"]) == 2
+    app.toggle(key="receivable_hide_paid").set_value(True).run()
+    assert len(app.session_state["receivable_pages"]) == 1
+    app.toggle(key="receivable_hide_paid").set_value(False).run()
     app.button(key="receivable_preview").click().run()
     assert not app.exception and len(app.session_state["receivable_pages"]) == 2
     assert app.session_state["receivable_pages"][0]["statement"]["total"] == "420"
