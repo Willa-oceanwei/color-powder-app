@@ -24,7 +24,11 @@ from typing import Any, Protocol
 from .read_cache import invalidate_read_cache
 
 DEFAULT_DB_PATH = Path("data/colorpowder.db")
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
+CUSTOMER_BILLING_COLUMNS = (
+    "payment_method", "payment_terms", "accounting_contact",
+    "accounting_phone", "accounting_email", "billing_notes",
+)
 LOGGER = logging.getLogger(__name__)
 MAIN_TABLES = {
     "recipe_code_reviews",
@@ -94,7 +98,7 @@ REQUIRED_TABLE_COLUMNS = {
     "recipes": {"oem_multiplier", "lifecycle_status", "deleted_at", "delete_reason"},
     "production_orders": {"cancelled_at", "cancel_reason"},
     "outsourcing_orders": {"lifecycle_status", "deleted_at", "delete_reason"},
-    "customers": {"short_name", "lifecycle_status", "deleted_at", "delete_reason", "address", "phone", "fax", "contact", "tax_id"},
+    "customers": {"short_name", "lifecycle_status", "deleted_at", "delete_reason", "address", "phone", "fax", "contact", "tax_id", *CUSTOMER_BILLING_COLUMNS},
     "pantone_records": {"lifecycle_status", "deleted_at", "delete_reason"},
     "sample_records": {"lifecycle_status", "deleted_at", "delete_reason"},
     "customer_inventory_records": {"lifecycle_status", "deleted_at", "delete_reason"},
@@ -521,6 +525,19 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         if not _is_missing_schema_migrations_error(exc):
             raise
         health = None
+    # Upgrade only the customer columns on an otherwise current database.
+    if health and "customers" in health.existing_tables:
+        missing = health.missing_required_columns.get("customers", set())
+        if missing.intersection(CUSTOMER_BILLING_COLUMNS):
+            for column in CUSTOMER_BILLING_COLUMNS:
+                if column in missing:
+                    _add_column_if_missing(conn, "customers", column, "TEXT NOT NULL DEFAULT ''")
+            health = _database_health_from_connection(DatabaseConfig(backend="sqlite"), conn)
+        if health.schema_version == 40 and MAIN_TABLES.issubset(
+                health.existing_tables) and not health.missing_required_columns:
+            conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                         (SCHEMA_VERSION, utc_now_iso()))
+            return
     metadata_tables = CARWASH_MERGE_TABLES | {
         "recipe_code_reviews", "production_order_history_previews",
         "production_order_inventory_recoveries", "sales_returns",
@@ -529,7 +546,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         "customer_closures", "customer_recipe_dispositions",
     }
     if (health is not None
-            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38, 39)
+            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38, 39, 40)
                  or (health.schema_version == SCHEMA_VERSION
                      and not metadata_tables.issubset(health.existing_tables)))
             and (MAIN_TABLES - metadata_tables).issubset(health.existing_tables)
@@ -1200,7 +1217,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
     )
     # Lightweight migrations for databases created by schema version 1.
     _add_column_if_missing(conn, "suppliers", "sheet_row_key", "TEXT")
-    for column in ("short_name", "address", "phone", "fax", "contact", "tax_id"):
+    for column in ("short_name", "address", "phone", "fax", "contact", "tax_id", *CUSTOMER_BILLING_COLUMNS):
         _add_column_if_missing(conn, "customers", column, "TEXT NOT NULL DEFAULT ''")
     _add_column_if_missing(conn, "inventory_movements", "movement_key", "TEXT")
     _add_column_if_missing(conn, "inventory_movements", "sheet_name", "TEXT")

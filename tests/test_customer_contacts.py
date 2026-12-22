@@ -341,3 +341,49 @@ render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(confi
     assert app.text_input(key=prefix + "contact").value == "聯絡人"
 
 
+
+
+def test_billing_form_add_edit_and_preserve(config):
+    from utils.customer_repository import get_customer
+    billing = {
+        "支付方式": "匯款", "付款條件": "月結 30 天", "會計聯絡人": "陳小姐",
+        "會計電話／分機": "06-0012345 #21", "會計電子郵件": "billing@example.com",
+        "帳務備註": "每月 25 日寄對帳單",
+    }
+    app = customer_app(config)
+    fields = {w.label: w for w in app.tabs[1].text_input}
+    for label, value in {"客戶編號": "C01", "客戶完整名稱": "測試公司", "聯絡人": "林先生", **billing}.items():
+        fields[label].set_value(value)
+    next(w for w in app.button if w.label == "新增客戶").click().run()
+    assert not app.exception and not app.error
+    assert all(not w.value for w in app.tabs[1].text_input if w.label in billing)
+    app.selectbox(key="customer_action_id").set_value("C01").run()
+    fields = {w.label: w for w in app.tabs[0].text_input}
+    assert {k: fields[k].value for k in billing} == billing
+    fields["付款條件"].set_value("月結 60 天")
+    fields["會計電子郵件"].set_value("")
+    next(w for w in app.button if w.label == "儲存變更").click().run()
+    assert not app.exception and not app.error
+    update_customer(config, CustomerInput("C01", "測試公司", notes="只更新一般備註"))
+    record = get_customer(config, "C01")
+    assert record["contact"] == "林先生" and record["accounting_contact"] == "陳小姐"
+    assert record["accounting_email"] == "" and record["payment_terms"] == "月結 60 天"
+    assert record["payment_method"] == "匯款" and record["billing_notes"] == billing["帳務備註"]
+    with connect(config.path) as conn:
+        events = conn.execute("SELECT payload_json FROM sync_outbox WHERE row_key='C01'").fetchall()
+    assert events and all(not set(json.loads(e[0])).intersection(billing) for e in events)
+
+
+def test_version_40_customer_upgrade_preserves_contacts(config):
+    from utils.database import CUSTOMER_BILLING_COLUMNS
+    from utils.customer_repository import get_customer
+    create_customer(config, CustomerInput("C01", "原有客戶", phone="06-1234567"))
+    with connect(config.path) as conn:
+        for column in CUSTOMER_BILLING_COLUMNS:
+            conn.execute(f"ALTER TABLE customers DROP COLUMN {column}")
+        conn.execute("UPDATE schema_migrations SET version=40 WHERE version=?", (SCHEMA_VERSION,))
+    _, health = initialize_database_with_health(config)
+    assert health.schema_compatible and health.schema_version == SCHEMA_VERSION
+    row = get_customer(config, "C01")
+    assert row["phone"] == "06-1234567"
+    assert all(row[column] == "" for column in CUSTOMER_BILLING_COLUMNS)

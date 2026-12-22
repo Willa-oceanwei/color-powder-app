@@ -8,9 +8,16 @@ from datetime import date
 from typing import Any
 
 from .read_cache import cached_read, invalidate_read_cache
-from .database import DatabaseConfig, connect_from_config, enqueue_sheet_sync, utc_now_iso
+from .database import CUSTOMER_BILLING_COLUMNS, DatabaseConfig, connect_from_config, enqueue_sheet_sync, utc_now_iso
 
 CONTACT_FIELDS = {"address": "地址", "phone": "電話", "fax": "傳真", "contact": "聯絡人", "tax_id": "統一編號"}
+
+
+# Customer billing details are not shipment defaults or Sheet contact fields.
+BILLING_FIELDS = dict(zip(CUSTOMER_BILLING_COLUMNS, (
+    "支付方式", "付款條件", "會計聯絡人", "會計電話／分機", "會計電子郵件", "帳務備註",
+), strict=True))
+CUSTOMER_FIELDS = {**CONTACT_FIELDS, **BILLING_FIELDS}
 
 
 class CustomerError(RuntimeError):
@@ -36,13 +43,19 @@ class CustomerInput:
     contact: str | None = None
     tax_id: str | None = None
     short_name: str | None = None
+    payment_method: str | None = None
+    payment_terms: str | None = None
+    accounting_contact: str | None = None
+    accounting_phone: str | None = None
+    accounting_email: str | None = None
+    billing_notes: str | None = None
 
     def normalized(self) -> "CustomerInput":
         return CustomerInput(str(self.customer_id or "").strip(), str(self.name or "").strip(),
                              str(self.notes or "").strip(),
                              short_name=None if self.short_name is None else str(self.short_name).strip(),
                              **{key: None if getattr(self, key) is None else str(getattr(self, key)).strip()
-                                for key in CONTACT_FIELDS})
+                                for key in CUSTOMER_FIELDS})
 
 
 def _mapping(cursor) -> dict[str, Any] | None:
@@ -86,11 +99,12 @@ def get_customer(config: DatabaseConfig, customer_id: str) -> dict[str, Any]:
 
 
 @cached_read
-def list_customers(config: DatabaseConfig, *, include_inactive: bool = False) -> list[dict[str, Any]]:
+def list_customers(config: DatabaseConfig, *, include_inactive: bool = False, include_billing: bool = False) -> list[dict[str, Any]]:
     with connect_from_config(config) as conn:
+        billing = ", ".join(CUSTOMER_BILLING_COLUMNS) + ", " if include_billing else ""
         where = "" if include_inactive else "WHERE lifecycle_status='active'"
         return _mappings(conn.execute(
-            f"""SELECT c.customer_id, name, short_name, notes, address, phone, fax, contact, tax_id, lifecycle_status, deleted_at, delete_reason,
+            f"""SELECT c.customer_id, name, short_name, notes, address, phone, fax, contact, tax_id, {billing}lifecycle_status, deleted_at, delete_reason,
                        version, updated_at, last_synced_at, closure.closed_on, closure.note AS closure_note
                 FROM customers AS c LEFT JOIN customer_closures AS closure
                 ON closure.customer_id=c.customer_id AND closure.reopened_at IS NULL
@@ -106,8 +120,8 @@ def _validate(data: CustomerInput) -> CustomerInput:
         raise CustomerError("請輸入客戶完整名稱")
     if len(data.short_name or "") > 120:
         raise CustomerError("客戶簡稱內容過長")
-    for key, label in CONTACT_FIELDS.items():
-        if len(getattr(data, key) or "") > (500 if key == "address" else 120):
+    for key, label in CUSTOMER_FIELDS.items():
+        if len(getattr(data, key) or "") > (500 if key in {"address", "payment_terms", "billing_notes", "accounting_email"} else 120):
             raise CustomerError(f"{label}內容過長")
     return data
 
@@ -131,9 +145,9 @@ def create_customer(config: DatabaseConfig, data: CustomerInput) -> dict[str, An
         _ensure_alias(conn, data.name, data.customer_id)
         if data.short_name:
             _ensure_alias(conn, data.short_name, data.customer_id)
-        conn.execute("""INSERT INTO customers(customer_id,name,short_name,notes,address,phone,fax,contact,tax_id,source,version,created_at,updated_at)
-                        VALUES (?,?,?,?,?,?,?,?,?,'app',?,?,?)""",
-                     (data.customer_id, data.name, data.short_name or "", data.notes, *(getattr(data, key) or "" for key in CONTACT_FIELDS), version, now, now))
+        conn.execute(f"""INSERT INTO customers(customer_id,name,short_name,notes,{",".join(CUSTOMER_FIELDS)},source,version,created_at,updated_at)
+                        VALUES (?,?,?,?,{",".join("?" for _ in CUSTOMER_FIELDS)},'app',?,?,?)""",
+                     (data.customer_id, data.name, data.short_name or "", data.notes, *(getattr(data, key) or "" for key in CUSTOMER_FIELDS), version, now, now))
         conn.execute("INSERT INTO customer_aliases(alias,customer_id,created_at) VALUES (?,?,?)",
                      (data.name, data.customer_id, now))
         if data.short_name:
@@ -310,9 +324,10 @@ def update_customer(
             version = max(version, int(prior["version"]) + 1)
         if renaming:
             _rename_customer_links(conn, lookup_id, data.customer_id, now)
-        contact_values = [existing[key] if getattr(data, key) is None else getattr(data, key) for key in CONTACT_FIELDS]
-        conn.execute("UPDATE customers SET name=?,short_name=?,notes=?,address=?,phone=?,fax=?,contact=?,tax_id=?,source='app',version=?,updated_at=? WHERE customer_id=?",
-                     (data.name, existing["short_name"] if data.short_name is None else data.short_name, data.notes, *contact_values, version, now, data.customer_id))
+        field_values = [existing[key] if getattr(data, key) is None else getattr(data, key) for key in CUSTOMER_FIELDS]
+        assignments = ",".join(f"{key}=?" for key in CUSTOMER_FIELDS)
+        conn.execute(f"UPDATE customers SET name=?,short_name=?,notes=?,{assignments},source='app',version=?,updated_at=? WHERE customer_id=?",
+                     (data.name, existing["short_name"] if data.short_name is None else data.short_name, data.notes, *field_values, version, now, data.customer_id))
         conn.execute("INSERT OR IGNORE INTO customer_aliases(alias,customer_id,created_at) VALUES (?,?,?)",
                      (data.name, data.customer_id, now))
         if data.short_name:

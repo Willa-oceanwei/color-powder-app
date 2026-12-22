@@ -3975,7 +3975,7 @@ elif menu == "客戶名單":
         from streamlit.runtime.scriptrunner import get_script_run_ctx
         from utils.customer_closure_ui import render_closed_customers, render_mark_closed
         from utils.customer_picker import render_customer_picker
-        from utils.customer_repository import get_customer
+        from utils.customer_repository import BILLING_FIELDS, get_customer
 
         # Reset widget state before the picker is created, including fragment reruns.
         if st.session_state.pop("customer_reset_selection", False):
@@ -4057,7 +4057,7 @@ elif menu == "客戶名單":
         try:
             snapshot = st.session_state.get("customer_workspace_snapshot")
             if snapshot is None or snapshot[0] != repr(DATABASE_CONFIG):
-                snapshot = (repr(DATABASE_CONFIG), list_customers(DATABASE_CONFIG, include_inactive=True))
+                snapshot = (repr(DATABASE_CONFIG), list_customers(DATABASE_CONFIG, include_inactive=True, include_billing=True))
                 st.session_state.customer_workspace_snapshot = snapshot
             customer_entities = snapshot[1]
         except CustomerError as exc:
@@ -4091,7 +4091,7 @@ elif menu == "客戶名單":
                     customer_id = c1.text_input("客戶編號", value=str(defaults.get("客戶編號", "")), help="可修改為未使用的編號；儲存時一併更新相關資料的客戶關聯。")
                     customer_name = c2.text_input("客戶完整名稱", value=str(defaults.get("客戶名稱", "")))
                     customer_short_name = c3.text_input("客戶簡稱", value=str(defaults.get("客戶簡稱", "")), help="選填，尚未填寫時沿用完整名稱")
-                    st.markdown("**聯絡與帳務**")
+                    st.markdown("**聯絡資訊**")
                     c1, c2 = st.columns(2)
                     customer_contact = c1.text_input("聯絡人", value=str(defaults.get("聯絡人", "")))
                     customer_phone = c2.text_input("電話", value=str(defaults.get("電話", "")))
@@ -4100,6 +4100,25 @@ elif menu == "客戶名單":
                     c1, c2 = st.columns(2)
                     customer_address = c1.text_input("地址", value=str(defaults.get("地址", "")))
                     customer_notes = c2.text_input("備註", value=str(defaults.get("備註", "")))
+                    st.divider()
+                    st.markdown("**帳務資訊**")
+                    billing = next((item for item in customer_entities
+                                    if item["customer_id"] == editing_id), {}) if editing_id else {}
+                    placeholders = {
+                        "payment_method": "例如：匯款、支票、現金",
+                        "payment_terms": "例如：月結 30 天，次月 10 日付款",
+                        "accounting_phone": "例如：06-1234567 分機 203",
+                        "billing_notes": "例如：每月 25 日前寄送對帳單",
+                    }
+                    billing_values = {}
+                    for pair in (("payment_method", "payment_terms"),
+                                 ("accounting_contact", "accounting_phone"),
+                                 ("accounting_email", "billing_notes")):
+                        for col, field in zip(st.columns(2), pair):
+                            billing_values[field] = col.text_input(
+                                BILLING_FIELDS[field], value=billing.get(field) or "",
+                                placeholder=placeholders.get(field, ""),
+                            )
                     save_col, cancel_col = st.columns(2)
                     save_customer = save_col.form_submit_button("儲存變更" if editing_id else "新增客戶", type="primary", use_container_width=True)
                     cancel_customer = cancel_col.form_submit_button("取消編輯", use_container_width=True) if editing_id else False
@@ -4112,7 +4131,8 @@ elif menu == "客戶名單":
                 if save_customer:
                     data = CustomerInput(customer_id, customer_name, customer_notes,
                                          address=customer_address, phone=customer_phone, fax=customer_fax,
-                                         contact=customer_contact, tax_id=customer_tax_id, short_name=customer_short_name)
+                                         contact=customer_contact, tax_id=customer_tax_id, short_name=customer_short_name,
+                                         **billing_values)
                     try:
                         if editing_id:
                             current_version = next(item["version"] for item in customer_entities if item["customer_id"] == editing_id)
