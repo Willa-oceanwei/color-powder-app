@@ -143,7 +143,7 @@ def test_customer_selection_identity_validation_and_cancel(config):
     assert app.selectbox(key="customer_action_id").options == ["C01 · 範例 · 範例完整名稱", "C02 · 另一家完整名稱"]
     app.selectbox(key="customer_action_id").set_value("C01").run()
     assert not app.exception and not app.tabs[0].dataframe
-    assert [w.label for w in app.tabs[0].selectbox] == ["支付方式"]
+    assert [w.label for w in app.tabs[0].selectbox] == ["支付方式", "付款條件", "結帳日"]
     assert not next(w for w in app.text_input if w.label == "客戶編號").disabled
     next(w for w in app.text_input if w.label == "客戶完整名稱").set_value("")
     next(w for w in app.button if w.label == "儲存變更").click().run()
@@ -347,7 +347,7 @@ render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(confi
 def test_billing_form_add_edit_and_preserve(config):
     from utils.customer_repository import get_customer
     billing = {
-        "付款條件": "月結 30 天", "會計聯絡人": "陳小姐",
+        "會計聯絡人": "陳小姐",
         "會計電話／分機": "06-0012345 #21", "會計電子郵件": "billing@example.com",
         "帳務備註": "每月 25 日寄對帳單",
     }
@@ -355,6 +355,12 @@ def test_billing_form_add_edit_and_preserve(config):
     method = next(w for w in app.tabs[1].selectbox if w.label == "支付方式")
     assert method.options == ["匯款", "支票", "現金", "其他"] and method.value is None
     method.set_value("匯款")
+    terms, closing = app.tabs[1].selectbox[1:]
+    assert terms.options == ["現金價", "月結30天", "月結60天", "其他"]
+    assert closing.options == ["25號", "30號", "其他"]
+    assert terms.value is None and closing.value is None
+    terms.set_value("月結30天")
+    closing.set_value("25號")
     fields = {w.label: w for w in app.tabs[1].text_input}
     for label, value in {"客戶編號": "C01", "客戶完整名稱": "測試公司", "聯絡人": "林先生", **billing}.items():
         fields[label].set_value(value)
@@ -365,14 +371,18 @@ def test_billing_form_add_edit_and_preserve(config):
     fields = {w.label: w for w in app.tabs[0].text_input}
     assert {k: fields[k].value for k in billing} == billing
     assert app.tabs[0].selectbox[0].value == "匯款"
-    fields["付款條件"].set_value("月結 60 天")
+    assert app.tabs[0].selectbox[1].value == "月結30天"
+    assert app.tabs[0].selectbox[2].value == "25號"
+    app.tabs[0].selectbox[1].set_value("月結60天")
+    app.tabs[0].selectbox[2].set_value("30號")
     fields["會計電子郵件"].set_value("")
     next(w for w in app.button if w.label == "儲存變更").click().run()
     assert not app.exception and not app.error
     update_customer(config, CustomerInput("C01", "測試公司", notes="只更新一般備註"))
     record = get_customer(config, "C01")
     assert record["contact"] == "林先生" and record["accounting_contact"] == "陳小姐"
-    assert record["accounting_email"] == "" and record["payment_terms"] == "月結 60 天"
+    assert record["accounting_email"] == "" and record["payment_terms"] == "月結60天"
+    assert record["closing_day"] == "30號"
     assert record["payment_method"] == "匯款" and record["billing_notes"] == billing["帳務備註"]
     with connect(config.path) as conn:
         events = conn.execute("SELECT payload_json FROM sync_outbox WHERE row_key='C01'").fetchall()
@@ -409,3 +419,43 @@ def test_payment_method_preserves_custom_and_allows_switch(config):
         next(w for w in app.button if w.label == "儲存變更").click().run()
         assert not app.exception and not app.error
         assert get_customer(config, "C01")["payment_method"] == expected
+
+
+def test_custom_terms_and_closing_day(config):
+    from utils.customer_repository import get_customer
+    create_customer(config, CustomerInput("C01", "測試公司", payment_terms="月結 30 天"))
+    app = customer_app(config)
+    app.selectbox(key="customer_action_id").set_value("C01").run()
+    tab = app.tabs[0]
+    assert tab.selectbox[1].value == "月結30天"
+    assert not any(w.label.startswith("其他") for w in tab.text_input)
+    next(w for w in tab.text_input if w.label == "備註").set_value("保留草稿")
+    tab.selectbox[1].set_value("其他").run()
+    app.tabs[0].selectbox[2].set_value("其他").run()
+    fields = {w.label: w for w in app.tabs[0].text_input}
+    assert fields["備註"].value == "保留草稿"
+    fields["其他付款條件（選填）"].set_value("月結45天")
+    fields["其他結帳日（選填）"].set_value("每月20號")
+    next(w for w in app.button if w.label == "儲存變更").click().run()
+    assert not app.exception and not app.error
+    record = get_customer(config, "C01")
+    assert record["payment_terms"] == "月結45天" and record["closing_day"] == "每月20號"
+    app.selectbox(key="customer_action_id").set_value("C01").run()
+    assert [w.value for w in app.tabs[0].selectbox] == [None, "其他", "其他"]
+    assert next(w for w in app.tabs[0].text_input if w.label == "其他結帳日（選填）").value == "每月20號"
+    app.tabs[0].selectbox[1].set_value("現金價").run()
+    assert not any(w.label.startswith("其他付款條件") for w in app.tabs[0].text_input)
+    next(w for w in app.button if w.label == "儲存變更").click().run()
+    assert get_customer(config, "C01")["payment_terms"] == "現金價"
+
+
+def test_schema_41_adds_only_closing_day(config):
+    from utils.customer_repository import get_customer
+    create_customer(config, CustomerInput("C01", "測試公司", payment_terms="月結30天匯款"))
+    with connect(config.path) as conn:
+        conn.execute("ALTER TABLE customers DROP COLUMN closing_day")
+        conn.execute("UPDATE schema_migrations SET version=41 WHERE version=?", (SCHEMA_VERSION,))
+    _, health = initialize_database_with_health(config)
+    assert health.schema_version == SCHEMA_VERSION and health.schema_compatible
+    row = get_customer(config, "C01")
+    assert row["closing_day"] == "" and row["payment_terms"] == "月結30天匯款"

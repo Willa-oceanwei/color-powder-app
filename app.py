@@ -4012,13 +4012,13 @@ elif menu == "客戶名單":
         <span class="customer-page-marker"></span>
         <style>
         /* Keep customer actions and field accents in the app's blue palette. */
-        .block-container:has(.customer-page-marker) .stFormSubmitButton > button[kind="primaryFormSubmit"] {
+        .block-container:has(.customer-page-marker) [class*="st-key-customer_editor_"] button[kind="primary"] {
             background: #1a5a84 !important;
             border: 1px solid #3487b6 !important;
             color: #ffffff !important;
         }
-        .block-container:has(.customer-page-marker) .stFormSubmitButton > button:hover,
-        .block-container:has(.customer-page-marker) .stFormSubmitButton > button:focus {
+        .block-container:has(.customer-page-marker) [class*="st-key-customer_editor_"] button:hover,
+        .block-container:has(.customer-page-marker) [class*="st-key-customer_editor_"] button:focus {
             background: #124466 !important;
             border-color: #65b5e2 !important;
             color: #ffffff !important;
@@ -4085,44 +4085,54 @@ elif menu == "客戶名單":
         def render_customer_editor(editing_id, defaults):
             customer_editor = st.empty()
             with customer_editor.container():
-                with st.form(f"customer_turso_form_{editing_id or 'new'}_{st.session_state.get('customer_form_epoch', 0)}"):
+                # Form widgets only send changes on submit. Keep these controls
+                # reactive so selecting 其他 immediately reveals its text field.
+                scope = f"edit_{editing_id}" if editing_id else "add"
+                prefix = f"customer_editor_{scope}_{st.session_state.get('customer_form_epoch', 0)}"
+                with st.container(border=True):
                     st.markdown("**基本資料**")
                     c1, c2, c3 = st.columns(3)
-                    customer_id = c1.text_input("客戶編號", value=str(defaults.get("客戶編號", "")), help="可修改為未使用的編號；儲存時一併更新相關資料的客戶關聯。")
-                    customer_name = c2.text_input("客戶完整名稱", value=str(defaults.get("客戶名稱", "")))
-                    customer_short_name = c3.text_input("客戶簡稱", value=str(defaults.get("客戶簡稱", "")), help="選填，尚未填寫時沿用完整名稱")
+                    customer_id = c1.text_input("客戶編號", key=f"{prefix}_客戶編號", value=str(defaults.get("客戶編號", "")), help="可修改為未使用的編號；儲存時一併更新相關資料的客戶關聯。")
+                    customer_name = c2.text_input("客戶完整名稱", key=f"{prefix}_客戶完整名稱", value=str(defaults.get("客戶名稱", "")))
+                    customer_short_name = c3.text_input("客戶簡稱", key=f"{prefix}_客戶簡稱", value=str(defaults.get("客戶簡稱", "")), help="選填，尚未填寫時沿用完整名稱")
                     st.markdown("**聯絡資訊**")
                     c1, c2 = st.columns(2)
-                    customer_contact = c1.text_input("聯絡人", value=str(defaults.get("聯絡人", "")))
-                    customer_phone = c2.text_input("電話", value=str(defaults.get("電話", "")))
-                    customer_fax = c1.text_input("傳真", value=str(defaults.get("傳真", "")))
-                    customer_tax_id = c2.text_input("統一編號", value=str(defaults.get("統一編號", "")))
+                    customer_contact = c1.text_input("聯絡人", key=f"{prefix}_聯絡人", value=str(defaults.get("聯絡人", "")))
+                    customer_phone = c2.text_input("電話", key=f"{prefix}_電話", value=str(defaults.get("電話", "")))
+                    customer_fax = c1.text_input("傳真", key=f"{prefix}_傳真", value=str(defaults.get("傳真", "")))
+                    customer_tax_id = c2.text_input("統一編號", key=f"{prefix}_統一編號", value=str(defaults.get("統一編號", "")))
                     c1, c2 = st.columns(2)
-                    customer_address = c1.text_input("地址", value=str(defaults.get("地址", "")))
-                    customer_notes = c2.text_input("備註", value=str(defaults.get("備註", "")))
+                    customer_address = c1.text_input("地址", key=f"{prefix}_地址", value=str(defaults.get("地址", "")))
+                    customer_notes = c2.text_input("備註", key=f"{prefix}_備註", value=str(defaults.get("備註", "")))
                     st.divider()
                     st.markdown("**帳務資訊**")
                     billing = next((item for item in customer_entities
                                     if item["customer_id"] == editing_id), {}) if editing_id else {}
-                    methods = ("匯款", "支票", "現金", "其他")
-                    saved_method = billing.get("payment_method") or ""
-                    selected_method = saved_method if saved_method in methods else ("其他" if saved_method else None)
-                    method_col, other_col, terms_col = st.columns([1, 1, 2])
-                    method = method_col.selectbox(
-                        "支付方式", methods, index=methods.index(selected_method) if selected_method else None,
-                        placeholder="請選擇支付方式",
-                    )
-                    other_method = other_col.text_input(
-                        "其他支付方式（選填）", value=saved_method if saved_method not in methods else "",
-                        placeholder="選「其他」時填寫",
-                    )
-                    billing_values = {
-                        "payment_method": (other_method.strip() or "其他") if method == "其他" else (method or ""),
-                        "payment_terms": terms_col.text_input(
-                            "付款條件", value=billing.get("payment_terms") or "",
-                            placeholder="例如：月結 30 天，次月 10 日付款",
-                        ),
+                    choices = {
+                        "payment_method": ("匯款", "支票", "現金", "其他"),
+                        "payment_terms": ("現金價", "月結30天", "月結60天", "其他"),
+                        "closing_day": ("25號", "30號", "其他"),
                     }
+                    billing_values = {}
+                    for col, (field, options) in zip(st.columns(3), choices.items()):
+                        label = BILLING_FIELDS[field]
+                        saved = billing.get(field) or ""
+                        compact = "".join(saved.split())
+                        initial = compact if compact in options else ("其他" if saved else None)
+                        choice = col.selectbox(
+                            label, options, index=options.index(initial) if initial else None,
+                            placeholder=f"請選擇{label}", key=f"{prefix}_{field}",
+                        )
+                        if choice == "其他":
+                            custom = col.text_input(
+                                f"其他{label}（選填）", key=f"{prefix}_{field}_custom",
+                                value=saved if compact not in options else "",
+                                placeholder=f"請輸入{label}",
+                            )
+                            billing_values[field] = custom.strip() or "其他"
+                        else:
+                            # Preserve existing spacing when saving unrelated fields.
+                            billing_values[field] = saved if choice == initial else (choice or "")
                     placeholders = {
                         "accounting_phone": "例如：06-1234567 分機 203",
                         "billing_notes": "例如：每月 25 日前寄送對帳單",
@@ -4131,12 +4141,12 @@ elif menu == "客戶名單":
                                  ("accounting_email", "billing_notes")):
                         for col, field in zip(st.columns(2), pair):
                             billing_values[field] = col.text_input(
-                                BILLING_FIELDS[field], value=billing.get(field) or "",
+                                BILLING_FIELDS[field], key=f"{prefix}_{field}", value=billing.get(field) or "",
                                 placeholder=placeholders.get(field, ""),
                             )
                     save_col, cancel_col = st.columns(2)
-                    save_customer = save_col.form_submit_button("儲存變更" if editing_id else "新增客戶", type="primary", use_container_width=True)
-                    cancel_customer = cancel_col.form_submit_button("取消編輯", use_container_width=True) if editing_id else False
+                    save_customer = save_col.button("儲存變更" if editing_id else "新增客戶", key=f"{prefix}_save", type="primary", use_container_width=True)
+                    cancel_customer = cancel_col.button("取消編輯", key=f"{prefix}_cancel", use_container_width=True) if editing_id else False
                 if cancel_customer:
                     st.session_state.editing_customer_id = ""
                     st.session_state.customer_reset_selection = True

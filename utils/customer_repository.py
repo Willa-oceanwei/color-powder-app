@@ -15,7 +15,7 @@ CONTACT_FIELDS = {"address": "地址", "phone": "電話", "fax": "傳真", "cont
 
 # Customer billing details are not shipment defaults or Sheet contact fields.
 BILLING_FIELDS = dict(zip(CUSTOMER_BILLING_COLUMNS, (
-    "支付方式", "付款條件", "會計聯絡人", "會計電話／分機", "會計電子郵件", "帳務備註",
+    "支付方式", "付款條件", "會計聯絡人", "會計電話／分機", "會計電子郵件", "帳務備註", "結帳日",
 ), strict=True))
 CUSTOMER_FIELDS = {**CONTACT_FIELDS, **BILLING_FIELDS}
 
@@ -49,6 +49,7 @@ class CustomerInput:
     accounting_phone: str | None = None
     accounting_email: str | None = None
     billing_notes: str | None = None
+    closing_day: str | None = None
 
     def normalized(self) -> "CustomerInput":
         return CustomerInput(str(self.customer_id or "").strip(), str(self.name or "").strip(),

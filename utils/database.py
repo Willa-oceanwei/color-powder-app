@@ -24,10 +24,10 @@ from typing import Any, Protocol
 from .read_cache import invalidate_read_cache
 
 DEFAULT_DB_PATH = Path("data/colorpowder.db")
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 CUSTOMER_BILLING_COLUMNS = (
     "payment_method", "payment_terms", "accounting_contact",
-    "accounting_phone", "accounting_email", "billing_notes",
+    "accounting_phone", "accounting_email", "billing_notes", "closing_day",
 )
 LOGGER = logging.getLogger(__name__)
 MAIN_TABLES = {
@@ -533,7 +533,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
                 if column in missing:
                     _add_column_if_missing(conn, "customers", column, "TEXT NOT NULL DEFAULT ''")
             health = _database_health_from_connection(DatabaseConfig(backend="sqlite"), conn)
-        if health.schema_version == 40 and MAIN_TABLES.issubset(
+        if health.schema_version in (40, 41) and MAIN_TABLES.issubset(
                 health.existing_tables) and not health.missing_required_columns:
             conn.execute("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                          (SCHEMA_VERSION, utc_now_iso()))
@@ -546,7 +546,7 @@ def _initialize_schema(conn: SqlExecutor) -> None:
         "customer_closures", "customer_recipe_dispositions",
     }
     if (health is not None
-            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38, 39, 40)
+            and (health.schema_version in (32, 33, 34, 35, 36, 37, 38, 39, 40, 41)
                  or (health.schema_version == SCHEMA_VERSION
                      and not metadata_tables.issubset(health.existing_tables)))
             and (MAIN_TABLES - metadata_tables).issubset(health.existing_tables)
