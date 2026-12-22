@@ -94,6 +94,16 @@ def customer_toggles(app):
     return [toggle for toggle in app.toggle if toggle.key.startswith("product_history_customer_")]
 
 
+def test_quantity_summary():
+    from utils.product_transaction_ui import quantity_summary
+    rows = [dict(quantity=q, unit='kg') for q in (6000.0, 4800, 9600, 8000, 3200)]
+    assert quantity_summary(rows) == '31,600 kg'
+    rows.extend([dict(quantity='0.1', unit=' KG '), dict(quantity=0.2, unit='kg'),
+                 dict(quantity=10, unit='包')])
+    assert quantity_summary(rows) == '31,600.3 kg　·　10 包'
+    assert quantity_summary([]) == '0'
+
+
 def test_history_customer_toggles_filter_union_clear_and_reset(config, monkeypatch):
     shipment(config, '001', customer='C01', count=2)
     shipment(config, '002', customer='C02')
@@ -112,7 +122,9 @@ def test_history_customer_toggles_filter_union_clear_and_reset(config, monkeypat
     assert not app.exception and len(customer_toggles(app)) == 2
     assert len(app.dataframe[0].value) == 3
     first_key, second_key = [toggle.key for toggle in customer_toggles(app)]
+    assert any('總數量：3.375 包' in m.value for m in app.markdown)
     app.toggle(key=first_key).set_value(True).run()
+    assert any('總數量：2.25 包' in m.value for m in app.markdown)
     assert set(app.dataframe[0].value['客戶編號']) == {'C01'}
     app.toggle(key=second_key).set_value(True).run()
     assert len(app.dataframe[0].value) == 3

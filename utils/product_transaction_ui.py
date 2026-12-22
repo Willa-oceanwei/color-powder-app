@@ -2,6 +2,7 @@
 
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from html import escape
 
 import pandas as pd
@@ -13,6 +14,22 @@ from .shipment_print import display_price
 from .shipment_repository import ShipmentError
 from .shipment_ui import COMPACT_STYLE
 from .transaction_shortcuts import submit_on_enter
+
+
+def quantity_summary(rows):
+    totals = Counter()
+    for row in rows:
+        unit = str(row["unit"] or "").strip() or "未標示單位"
+        if unit.lower() == "kg":
+            unit = "kg"
+        totals[unit] += Decimal(str(row["quantity"] or 0))
+    parts = []
+    for unit, total in totals.items():
+        number = format(total, ",f")
+        if "." in number:
+            number = number.rstrip("0").rstrip(".")
+        parts.append(f"{number} {unit}")
+    return "　·　".join(parts) or "0"
 
 
 def taiwan_timestamp(value):
@@ -249,6 +266,7 @@ def render_product_transactions(config):
             frame["created_at"] = frame["created_at"].map(taiwan_timestamp)
             st.dataframe(frame.rename(columns=labels), hide_index=True, use_container_width=True,
                          height=min(550, max(150, 36 * (len(visible) + 1))))
+            st.markdown(f"**總數量：{quantity_summary(visible)}**")
         with price_tab:
             _render_price_notices(price_notices, chosen_code, selected)
             st.caption("同一編號、客戶、單位及課稅方式分別比較；第一筆註記初始售價，後續僅列變價記錄。")
