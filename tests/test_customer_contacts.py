@@ -142,7 +142,8 @@ def test_customer_selection_identity_validation_and_cancel(config):
     assert app.selectbox(key="customer_action_id").value is None
     assert app.selectbox(key="customer_action_id").options == ["C01 · 範例 · 範例完整名稱", "C02 · 另一家完整名稱"]
     app.selectbox(key="customer_action_id").set_value("C01").run()
-    assert not app.exception and not app.tabs[0].selectbox and not app.tabs[0].dataframe
+    assert not app.exception and not app.tabs[0].dataframe
+    assert [w.label for w in app.tabs[0].selectbox] == ["支付方式"]
     assert not next(w for w in app.text_input if w.label == "客戶編號").disabled
     next(w for w in app.text_input if w.label == "客戶完整名稱").set_value("")
     next(w for w in app.button if w.label == "儲存變更").click().run()
@@ -346,11 +347,14 @@ render_shipment_management(DatabaseConfig(backend="sqlite", path=Path({str(confi
 def test_billing_form_add_edit_and_preserve(config):
     from utils.customer_repository import get_customer
     billing = {
-        "支付方式": "匯款", "付款條件": "月結 30 天", "會計聯絡人": "陳小姐",
+        "付款條件": "月結 30 天", "會計聯絡人": "陳小姐",
         "會計電話／分機": "06-0012345 #21", "會計電子郵件": "billing@example.com",
         "帳務備註": "每月 25 日寄對帳單",
     }
     app = customer_app(config)
+    method = next(w for w in app.tabs[1].selectbox if w.label == "支付方式")
+    assert method.options == ["匯款", "支票", "現金", "其他"] and method.value is None
+    method.set_value("匯款")
     fields = {w.label: w for w in app.tabs[1].text_input}
     for label, value in {"客戶編號": "C01", "客戶完整名稱": "測試公司", "聯絡人": "林先生", **billing}.items():
         fields[label].set_value(value)
@@ -360,6 +364,7 @@ def test_billing_form_add_edit_and_preserve(config):
     app.selectbox(key="customer_action_id").set_value("C01").run()
     fields = {w.label: w for w in app.tabs[0].text_input}
     assert {k: fields[k].value for k in billing} == billing
+    assert app.tabs[0].selectbox[0].value == "匯款"
     fields["付款條件"].set_value("月結 60 天")
     fields["會計電子郵件"].set_value("")
     next(w for w in app.button if w.label == "儲存變更").click().run()
@@ -387,3 +392,20 @@ def test_version_40_customer_upgrade_preserves_contacts(config):
     row = get_customer(config, "C01")
     assert row["phone"] == "06-1234567"
     assert all(row[column] == "" for column in CUSTOMER_BILLING_COLUMNS)
+
+
+def test_payment_method_preserves_custom_and_allows_switch(config):
+    from utils.customer_repository import get_customer
+    create_customer(config, CustomerInput("C01", "測試公司", payment_method="信用卡"))
+    app = customer_app(config)
+    for option, expected in [(None, "信用卡"), ("支票", "支票"), ("現金", "現金"), ("其他", "其他")]:
+        app.selectbox(key="customer_action_id").set_value("C01").run()
+        method = next(w for w in app.tabs[0].selectbox if w.label == "支付方式")
+        if option is None:
+            assert method.value == "其他"
+            assert next(w for w in app.tabs[0].text_input if w.label == "其他支付方式（選填）").value == "信用卡"
+        else:
+            method.set_value(option)
+        next(w for w in app.button if w.label == "儲存變更").click().run()
+        assert not app.exception and not app.error
+        assert get_customer(config, "C01")["payment_method"] == expected

@@ -4104,15 +4104,30 @@ elif menu == "客戶名單":
                     st.markdown("**帳務資訊**")
                     billing = next((item for item in customer_entities
                                     if item["customer_id"] == editing_id), {}) if editing_id else {}
+                    methods = ("匯款", "支票", "現金", "其他")
+                    saved_method = billing.get("payment_method") or ""
+                    selected_method = saved_method if saved_method in methods else ("其他" if saved_method else None)
+                    method_col, other_col, terms_col = st.columns([1, 1, 2])
+                    method = method_col.selectbox(
+                        "支付方式", methods, index=methods.index(selected_method) if selected_method else None,
+                        placeholder="請選擇支付方式",
+                    )
+                    other_method = other_col.text_input(
+                        "其他支付方式（選填）", value=saved_method if saved_method not in methods else "",
+                        placeholder="選「其他」時填寫",
+                    )
+                    billing_values = {
+                        "payment_method": (other_method.strip() or "其他") if method == "其他" else (method or ""),
+                        "payment_terms": terms_col.text_input(
+                            "付款條件", value=billing.get("payment_terms") or "",
+                            placeholder="例如：月結 30 天，次月 10 日付款",
+                        ),
+                    }
                     placeholders = {
-                        "payment_method": "例如：匯款、支票、現金",
-                        "payment_terms": "例如：月結 30 天，次月 10 日付款",
                         "accounting_phone": "例如：06-1234567 分機 203",
                         "billing_notes": "例如：每月 25 日前寄送對帳單",
                     }
-                    billing_values = {}
-                    for pair in (("payment_method", "payment_terms"),
-                                 ("accounting_contact", "accounting_phone"),
+                    for pair in (("accounting_contact", "accounting_phone"),
                                  ("accounting_email", "billing_notes")):
                         for col, field in zip(st.columns(2), pair):
                             billing_values[field] = col.text_input(
