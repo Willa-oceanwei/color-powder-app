@@ -177,6 +177,34 @@ render_shipment_management(DatabaseConfig('sqlite',Path({str(config.path)!r})))
     assert not app.exception and not app.warning
 
 
+def test_edit_page_requires_selection_and_updates_only_selected_quote(config):
+    app = AppTest.from_string(f"""from pathlib import Path
+from utils.database import DatabaseConfig
+from utils.scheduled_quote_ui import render_scheduled_quotes
+render_scheduled_quotes(DatabaseConfig('sqlite', Path({str(config.path)!r})), edit_only=True)
+""").run()
+    assert not app.exception and app.info and not app.text_input
+    original = save_scheduled_quote(config, quote(active=False))
+    other = save_scheduled_quote(config, quote(customer_id='C02'))
+    app.run()
+    assert not app.exception and not app.text_input
+    picker = app.selectbox(key='scheduled_quote_edit_selected')
+    assert picker.value is None and len(picker.options) == 2
+    picker.set_value(original['quote_id']).run()
+    assert not app.exception and not app.toggle[0].value
+    assert app.date_input[0].value == date(2026, 10, 27)
+    assert app.text_area[0].value == '新報價'
+    app.toggle[0].set_value(True)
+    next(w for w in app.text_input if w.label == '新單價').set_value('315')
+    app.text_area[0].set_value('更新報價')
+    next(w for w in app.button if w.label == '儲存修改').click().run()
+    assert not app.exception and app.success
+    rows = {q['quote_id']: q for q in list_scheduled_quotes(config, include_inactive=True)}
+    assert len(rows) == 2 and rows[other['quote_id']]['version'] == other['version']
+    updated = rows[original['quote_id']]
+    assert updated['price'] == '315' and updated['active'] and updated['notes'] == '更新報價'
+
+
 def test_sidebar_quote_entry_follows_receivables():
     import ast
     tree = ast.parse((Path(__file__).parents[1] / 'app.py').read_text())
@@ -185,6 +213,7 @@ def test_sidebar_quote_entry_follows_receivables():
         isinstance(t, ast.Name) and t.id == 'MENU_ITEMS' for t in n.targets))
     keys = [row['key'] for row in ast.literal_eval(menus)]
     assert keys[keys.index('應收帳款明細表') + 1] == '預告報價'
+    assert keys[keys.index('預告報價') + 1] == '修改預告報價'
 
 
 def test_entering_shipment_code_notifies_only_when_effective_date_arrives(config, monkeypatch):

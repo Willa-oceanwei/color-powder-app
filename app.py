@@ -1301,6 +1301,7 @@ def render_sidebar():
         {"group":"會計","section":"其他會計功能","key":"銷貨退回","label":"銷貨退回"},
         {"group":"會計","section":"應收帳款","key":"應收帳款明細表","label":"應收帳款"},
         {"group":"會計","section":"應收帳款","key":"預告報價","label":"預告報價"},
+        {"group":"會計","section":"應收帳款","key":"修改預告報價","label":"修改預告報價"},
         {"group":"會計","section":"各式明細","key":"客戶交易明細","label":"客戶交易明細"},
         {"group":"會計","section":"各式明細","key":"貨品交易明細","label":"貨品&交易明細"},
         {"group":"會計","section":"各式明細","key":"客戶交易排行","label":"客戶交易排行"},
@@ -1741,6 +1742,7 @@ MENU_ITEMS = [
     {"key": "貨品", "label": "貨品", "group": "會計"},
     {"key": "應收帳款明細表", "label": "應收帳款", "group": "會計"},
     {"key": "預告報價", "label": "預告報價", "group": "會計"},
+    {"key": "修改預告報價", "label": "修改預告報價", "group": "會計"},
     {"key": "客戶交易明細", "label": "客戶交易明細", "group": "會計"},
     {"key": "貨品交易明細", "label": "貨品&交易明細", "group": "會計"},
     {"key": "客戶交易排行", "label": "客戶交易排行", "group": "會計"},
@@ -1769,6 +1771,7 @@ def render_erp_nav():
         {"key": "貨品", "label": "貨品", "group": "會計"},
         {"key": "應收帳款明細表", "label": "應收帳款", "group": "會計"},
         {"key": "預告報價", "label": "預告報價", "group": "會計"},
+        {"key": "修改預告報價", "label": "修改預告報價", "group": "會計"},
         {"key": "客戶交易明細", "label": "客戶交易明細", "group": "會計"},
         {"key": "貨品交易明細", "label": "貨品&交易明細", "group": "會計"},
         {"key": "客戶交易排行", "label": "客戶交易排行", "group": "會計"},
@@ -3849,6 +3852,8 @@ elif menu == "貨品":
     render_product_management(DATABASE_CONFIG)
 elif menu == "預告報價":
     render_scheduled_quotes(DATABASE_CONFIG)
+elif menu == "修改預告報價":
+    render_scheduled_quotes(DATABASE_CONFIG, edit_only=True)
 elif menu in ("應收帳款明細表", "客戶交易明細"):
     render_receivable_statement(DATABASE_CONFIG, title=menu)
 elif menu == "客戶交易排行":

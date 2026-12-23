@@ -94,14 +94,14 @@ def _render_product_lookup(config, prefix):
                 apply_col.form_submit_button("帶入貨品編號", on_click=_use_product_code, args=(prefix,))
 
 
-def render_scheduled_quotes(config):
+def render_scheduled_quotes(config, *, edit_only=False):
     st.html(REMINDER_HELP_STYLE)
-    st.subheader("預告報價")
+    st.subheader("修改預告報價" if edit_only else "預告報價")
     st.caption("生效日到達後，相同客戶的出貨單輸入相同貨號會提醒新報價；單價由你確認填入。")
     if st.button("重讀報價", key="scheduled_quote_reload"):
         invalidate_read_cache(config)
-    if st.session_state.pop("scheduled_quote_saved", False):
-        st.success("預告報價已儲存")
+    if message := st.session_state.pop("scheduled_quote_saved", None):
+        st.success(message)
     try:
         customers = list_customers(config, include_inactive=True)
         quotes = list_scheduled_quotes(config, include_inactive=True)
@@ -110,11 +110,30 @@ def render_scheduled_quotes(config):
         return
     names = {c["customer_id"]: customer_display_name(c) for c in customers}
     by_id = {q["quote_id"]: q for q in quotes}
-    selected = st.selectbox("新增／修改", [""] + list(by_id), key="scheduled_quote_selected",
-        format_func=lambda key: "新增預告報價" if not key else
-        f"{by_id[key]['customer_id']} · {by_id[key]['product_code']} · {by_id[key]['effective_date']}" +
-        ("（停用）" if not by_id[key]['active'] else ""))
-    current = by_id.get(selected, {})
+    def quote_label(key):
+        if not key:
+            return "新增預告報價"
+        q = by_id[key]
+        customer = names.get(q["customer_id"], q["customer_name"])
+        return (f"{q['customer_id']} {customer} · {q['product_code']} · {q['effective_date']} · "
+                f"{q['price']} / {q['unit']} · {q['tax_mode']}" + ("（停用）" if not q["active"] else ""))
+
+    if edit_only:
+        if not quotes:
+            st.info("尚無可修改的報價，請先到「預告報價」新增。")
+            return
+        selected = st.selectbox("選擇要修改的報價", list(by_id), index=None,
+            placeholder="輸入客戶名稱、客戶編號或貨品編號搜尋", format_func=quote_label,
+            key="scheduled_quote_edit_selected")
+    else:
+        selected = st.selectbox("新增／修改", [""] + list(by_id),
+            key="scheduled_quote_selected", format_func=quote_label)
+    if not edit_only or selected in by_id:
+        _render_quote_form(config, selected, by_id.get(selected, {}), customers, names, edit_only)
+    _render_quote_table(quotes, names)
+
+
+def _render_quote_form(config, selected, current, customers, names, edit_only):
     prefix = f"quote_{selected}_{current.get('version', 0)}_"
     options = [""] + [c["customer_id"] for c in customers if c["lifecycle_status"] == "active"]
     if current.get("customer_id") and current["customer_id"] not in options:
@@ -144,7 +163,7 @@ def render_scheduled_quotes(config):
                     "單價由你確認。\n\n"
                     "**停用後**　這筆資料仍保留在「預告報價」管理頁。"
                 )
-        submitted = st.form_submit_button("儲存預告報價", type="primary")
+        submitted = st.form_submit_button("儲存修改" if edit_only else "儲存預告報價", type="primary")
     if submitted:
         try:
             save_scheduled_quote(config, dict(current, customer_id=customer_id, product_code=code,
@@ -154,8 +173,11 @@ def render_scheduled_quotes(config):
         except Exception:
             st.error("儲存失敗，請確認資料庫連線後重試")
         else:
-            st.session_state.scheduled_quote_saved = True
+            st.session_state.scheduled_quote_saved = "預告報價已修改" if current else "預告報價已儲存"
             st.rerun()
+
+
+def _render_quote_table(quotes, names):
     if quotes:
         st.dataframe(pd.DataFrame([{
             "客戶": f"{q['customer_id']} · {names.get(q['customer_id'], q['customer_name'])}",
