@@ -99,10 +99,11 @@ render_scheduled_quotes(DatabaseConfig('sqlite',Path({str(config.path)!r})))
     next(w for w in app.button if w.label == '儲存預告報價').click().run()
     assert not app.exception and app.success
     saved = list_scheduled_quotes(config)[0]
-    app.selectbox(key='scheduled_quote_selected').set_value(saved['quote_id']).run()
-    next(w for w in app.text_input if w.label == '新單價').set_value('300')
-    next(w for w in app.toggle if w.label == '啟用此報價提醒').set_value(False)
-    next(w for w in app.button if w.label == '儲存預告報價').click().run()
+    assert [tab.label for tab in app.tabs] == ['新增預告報價', '修改預告報價']
+    app.selectbox(key='scheduled_quote_edit_selected').set_value(saved['quote_id']).run()
+    next(w for w in app.tabs[1].text_input if w.label == '新單價').set_value('300')
+    next(w for w in app.tabs[1].toggle if w.label == '啟用此報價提醒').set_value(False)
+    next(w for w in app.tabs[1].button if w.label == '儲存修改').click().run()
     assert not app.exception
     updated = list_scheduled_quotes(config, include_inactive=True)[0]
     assert updated['price'] == '300' and not updated['active']
@@ -181,22 +182,22 @@ def test_edit_page_requires_selection_and_updates_only_selected_quote(config):
     app = AppTest.from_string(f"""from pathlib import Path
 from utils.database import DatabaseConfig
 from utils.scheduled_quote_ui import render_scheduled_quotes
-render_scheduled_quotes(DatabaseConfig('sqlite', Path({str(config.path)!r})), edit_only=True)
+render_scheduled_quotes(DatabaseConfig('sqlite', Path({str(config.path)!r})))
 """).run()
-    assert not app.exception and app.info and not app.text_input
+    assert not app.exception and app.info and not app.tabs[1].text_input
     original = save_scheduled_quote(config, quote(active=False))
     other = save_scheduled_quote(config, quote(customer_id='C02'))
     app.run()
-    assert not app.exception and not app.text_input
+    assert not app.exception and not app.tabs[1].text_input
     picker = app.selectbox(key='scheduled_quote_edit_selected')
     assert picker.value is None and len(picker.options) == 2
     picker.set_value(original['quote_id']).run()
-    assert not app.exception and not app.toggle[0].value
-    assert app.date_input[0].value == date(2026, 10, 27)
-    assert app.text_area[0].value == '新報價'
-    app.toggle[0].set_value(True)
-    next(w for w in app.text_input if w.label == '新單價').set_value('315')
-    app.text_area[0].set_value('更新報價')
+    assert not app.exception and not app.tabs[1].toggle[0].value
+    assert app.tabs[1].date_input[0].value == date(2026, 10, 27)
+    assert app.tabs[1].text_area[0].value == '新報價'
+    app.tabs[1].toggle[0].set_value(True)
+    next(w for w in app.tabs[1].text_input if w.label == '新單價').set_value('315')
+    app.tabs[1].text_area[0].set_value('更新報價')
     next(w for w in app.button if w.label == '儲存修改').click().run()
     assert not app.exception and app.success
     rows = {q['quote_id']: q for q in list_scheduled_quotes(config, include_inactive=True)}
@@ -213,7 +214,7 @@ def test_sidebar_quote_entry_follows_receivables():
         isinstance(t, ast.Name) and t.id == 'MENU_ITEMS' for t in n.targets))
     keys = [row['key'] for row in ast.literal_eval(menus)]
     assert keys[keys.index('應收帳款明細表') + 1] == '預告報價'
-    assert keys[keys.index('預告報價') + 1] == '修改預告報價'
+    assert '修改預告報價' not in keys
 
 
 def test_entering_shipment_code_notifies_only_when_effective_date_arrives(config, monkeypatch):
