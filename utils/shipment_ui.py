@@ -849,9 +849,15 @@ def _editor_rebase_needed(raw_items, completed_items):
 def render_shipment_management(config, *, start_new_on_entry=False):
     # Submit on the app run. A search switches from the draft editor to a
     # different document and its nested print fragments in one update.
-    def search_input(field, default=None, *, default_param="value"):
+    def search_input(field, default=None):
         key = f"shipment_search_input_{field}"
-        return {"key": key, default_param: widget_default(key, st.session_state.get(f"shipment_{field}", default))}
+        # A browser rerun can restore None for untouched form fields.
+        # Only the optional dates should have a nullable widget default.
+        if default is None:
+            return {"key": key, "value": widget_default(key, st.session_state.get(f"shipment_{field}"))}
+        if st.session_state.get(key) is None:
+            st.session_state[key] = st.session_state.get(f"shipment_{field}") or default
+        return {"key": key}
 
     st.html(COMPACT_STYLE)
     with st.expander("查詢", expanded=False):
@@ -868,11 +874,11 @@ def render_shipment_management(config, *, start_new_on_entry=False):
                 **search_input("query", ""),
             )
             signed_filter = search[1].selectbox("簽回狀態", ("全部", "未簽回", "已簽回"),
-                                                **search_input("signed_filter", "全部", default_param="index"))
+                                                **search_input("signed_filter", "全部"))
             include_void = search[2].toggle("包含作廢單", **search_input("include_void", False))
             ranges = st.columns(4)
-            customer_start = ranges[0].text_input("起始客戶編號", **search_input("customer_start", "")).strip()
-            customer_end = ranges[1].text_input("結束客戶編號", **search_input("customer_end", "")).strip()
+            customer_start = (ranges[0].text_input("起始客戶編號", **search_input("customer_start", "")) or "").strip()
+            customer_end = (ranges[1].text_input("結束客戶編號", **search_input("customer_end", "")) or "").strip()
             start = ranges[2].date_input("起始日期", **search_input("start"))
             end = ranges[3].date_input("結束日期", **search_input("end"))
             if st.form_submit_button("查詢"):
@@ -881,7 +887,7 @@ def render_shipment_management(config, *, start_new_on_entry=False):
                 elif customer_start and customer_end and customer_start > customer_end:
                     st.error("起始客戶編號不可大於結束編號")
                 else:
-                    st.session_state.update(shipment_query=query.strip(), shipment_start=start, shipment_end=end,
+                    st.session_state.update(shipment_query=(query or "").strip(), shipment_start=start, shipment_end=end,
                                             shipment_include_void=include_void, shipment_customer_start=customer_start,
                                             shipment_customer_end=customer_end, shipment_result_page=1,
                                             shipment_signed_filter=signed_filter,

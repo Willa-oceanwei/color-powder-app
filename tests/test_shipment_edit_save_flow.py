@@ -297,6 +297,21 @@ def test_editing_skips_query_results_even_after_cache_expiry(tmp_path, monkeypat
     assert get_shipment(config, saved["id"])["notes"] == "Third edit"
 
 
+def test_shipment_search_recovers_empty_widget_values(tmp_path):
+    _, saved, app = _editing_app(tmp_path)
+    for field in ("customer_start", "customer_end", "signed_filter", "query"):
+        app.session_state[f"shipment_search_input_{field}"] = None
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="shipment_search_input_signed_filter").value == "全部"
+    app.text_input(key="shipment_search_input_query").set_value(" 001 ")
+    next(w for w in app.button if w.label == "查詢").click().run()
+    assert not app.exception and not app.error
+    assert app.session_state["shipment_customer_start"] == ""
+    assert app.session_state["shipment_customer_end"] == ""
+    assert app.session_state["shipment_selected"] == saved["id"]
+
+
 def test_shipment_search_submits_without_second_rerun_and_retains_draft(tmp_path, monkeypatch):
     import utils.shipment_ui as ui
 
