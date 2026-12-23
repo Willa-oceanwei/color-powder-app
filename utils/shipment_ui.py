@@ -72,10 +72,46 @@ COMPACT_STYLE = """
 /* Streamlit 1.38's Markdown wrapper has a negative bottom margin. Custom
    HTML blocks must reserve their full height before the next control. */
 :is(.stMain, section.main):has(#shipment-page) [data-testid="stMarkdownContainer"]:has(> :is(.shipment-section, .shipment-read-field, .shipment-edit-status, .shipment-totals-card, .shipment-lines, .shipment-number-help, #shipment-toolbar)) {display:flow-root;margin:0!important;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-section {font-size:13px;line-height:1.6;font-weight:700;letter-spacing:.04em;padding:5px 10px;margin:0;border-left:4px solid #59baff;border-radius:4px;background:#10293b;color:#c5e7ff;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-section.delivery {border-color:#57d6b1;background:#102e2a;color:#b3f2dd;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-section.items {border-color:#b8a1ff;background:#28213a;color:#e1d5ff;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-section.amounts {border-color:#ffd084;background:#382c18;color:#ffe1ad;}
+.st-key-shipment_panel_customer {--edge:#38779e;--accent:#68c6ff;--surface:#0c1b28;}
+.st-key-shipment_panel_items {--edge:#43ba9f;--accent:#72ebca;--surface:#134b40;}
+.st-key-shipment_panel_amounts {--edge:#92723c;--accent:#ffd084;--surface:#231d13;}
+.st-key-shipment_panel_details {--edge:#425468;--accent:#90abc6;--surface:#101923;}
+[class*="st-key-shipment_panel_"] {
+    box-sizing:border-box;min-width:0;padding:6px 10px 9px;
+    background:var(--surface);border:1px solid var(--edge);border-left:4px solid var(--accent);
+    border-radius:7px;
+}
+[class*="st-key-shipment_panel_"]:focus-within {border-color:var(--accent);}
+[class*="st-key-shipment_panel_"] .shipment-section {
+    color:var(--accent);font-size:14px;line-height:1.5;font-weight:700;letter-spacing:.04em;margin:0;
+}
+.stApp:has(#shipment-page) .st-key-shipment_number_field [data-testid="stWidgetLabel"] p {
+    color:#92d9ff!important;font-weight:700!important;
+}
+.st-key-shipment_number_field [data-baseweb="input"] {
+    outline:1px solid #63bbed;outline-offset:0;
+}
+.st-key-shipment_number_field input {font-weight:700;letter-spacing:.04em;}
+.st-key-shipment_panel_customer .shipment-section.delivery {
+    border-top:1px solid #2e516a;padding-top:6px;margin-top:2px;
+}
+.st-key-shipment_panel_items {
+    padding:6px 9px;border-width:2px 2px 0 5px;border-radius:7px 7px 0 0;
+}
+/* Join the grid to its header without nesting the editor in a new widget tree. */
+:is(.st-key-shipment_panel_items, :has(.st-key-shipment_panel_items)) + :is(
+    [data-testid="stElementContainer"]:has([data-testid="stDataFrame"]),
+    .st-key-shipment_static_items, :has(.st-key-shipment_static_items)
+) {
+    margin-top:-6px;padding:0 9px 9px;background:#0d2925;
+    border:solid #43ba9f;border-width:0 2px 2px 5px;border-left-color:#72ebca;border-radius:0 0 7px 7px;
+}
+.st-key-shipment_panel_items .shipment-section.items {
+    color:#ecfff9;font-size:16px;line-height:26px;
+}
+@media(max-width:768px) {
+    [class*="st-key-shipment_panel_"] {padding:6px;border-left-width:3px;}
+}
 :is(.stMain, section.main):has(#shipment-page) .shipment-edit-status {display:inline-block;border:1px solid #8e6832;border-radius:5px;padding:3px 9px;background:#352918;color:#ffda9a;font-size:12px;font-weight:600;}
 :is(.stMain, section.main):has(#shipment-page) .shipment-totals-card {background:#142b29;border:1px solid #387d6d;border-radius:8px;padding:8px 12px;margin-top:8px;}
 :is(.stMain, section.main):has(#shipment-page) .shipment-totals-card .shipment-total {color:#d7eee8!important;}
@@ -1149,134 +1185,137 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
         invoice[field] = st.selectbox(label, choices, index=widget_index(widget_key, current),
                                      format_func=lambda value: value or "請選擇", key=widget_key)
 
-    section = '<div class="shipment-section">出貨與客戶</div>'
-    search_customers = False
-    if editing:
-        title_col, search_col = st.columns([4, 1], vertical_alignment="center")
-        title_col.markdown(section, unsafe_allow_html=True)
-        search_key = prefix + "show_customer_search"
-        search_customers = search_col.toggle(
-            "搜尋／更換客戶", value=widget_default(search_key, not document["customer_id"]), key=search_key,
-        )
-    else:
-        st.markdown(section, unsafe_allow_html=True)
-
-    customers = []
-    if editing:
-        customer_id = document["customer_id"]
-        loaders = {}
-        if search_customers:
-            customer_key = "customers"
-            loaders[customer_key] = lambda: list_customers(config, include_inactive=True)
-        elif customer_id:
-            customer_key = ("selected-customer", customer_id)
-
-            def selected_customer_record():
-                try:
-                    return [get_customer(config, customer_id)]
-                except CustomerNotFound:
-                    return []
-
-            loaders[customer_key] = selected_customer_record
-        if search_customers or customer_id:
-            customers = read(customer_key, loaders[customer_key])
-        if st.session_state.pop("shipment_contacts_pending", False):
-            customer = next((row for row in customers if row["customer_id"] == customer_id), {})
-            same_recipient = document.get("recipient_id") in (None, "", customer_id)
-            for field in CONTACT_FIELDS:
-                if (not str(document.get(field) or "").strip()
-                        and not document.get("_cleared_contacts", {}).get(field)
-                        and (field != "address" or same_recipient)):
-                    document[field] = customer.get(field) or ""
-
-    header = st.columns([1.1, 1.2, 1.35, 1.55, 2.15] if search_customers else [1.25, 1.35, 1.55, 2.8])
-    with header[0]:
-        date_field("出貨日期", "shipment_date")
-    with header[1]:
-        current_mode = "依日期生成" if document.get("number_mode") == "date" else "自行輸入"
+    with st.container(key="shipment_panel_customer"):
+        section = '<div class="shipment-section">出貨與客戶</div>'
+        search_customers = False
         if editing:
-            mode = st.selectbox("單號方式", ("依日期生成", "自行輸入"),
-                                index=widget_index(prefix + "number_mode", current_mode), key=prefix + "number_mode")
-            document["number_mode"] = "date" if mode == "依日期生成" else "manual"
+            title_col, search_col = st.columns([4, 1], vertical_alignment="center")
+            title_col.markdown(section, unsafe_allow_html=True)
+            search_key = prefix + "show_customer_search"
+            search_customers = search_col.toggle(
+                "搜尋／更換客戶", value=widget_default(search_key, not document["customer_id"]), key=search_key,
+            )
         else:
-            _readonly_field("單號方式", current_mode)
-    with header[2]:
-        text("出貨單號", "shipment_number")
-        if editing and document["number_mode"] == "date":
-            st.markdown('<p class="shipment-number-help">留白自動編號；填入用指定單號。</p>', unsafe_allow_html=True)
-    if search_customers:
-        query = header[3].text_input(
-            "客戶編號／全名／簡稱", key=prefix + "customer_search_query",
-            help="搜尋結果最多顯示 50 筆，請輸入關鍵字縮小範圍。",
-        ).strip().casefold()
-        available = {}
-        for row in customers:
-            if row["lifecycle_status"] != "active":
-                continue
-            if query and not any(query in str(row.get(key) or "").casefold()
-                                 for key in ("customer_id", "name", "short_name")):
-                continue
-            if len(available) == 50:
-                break
-            available[row["customer_id"]] = customer_display_name(row)
-        original = st.session_state.get("shipment_original", document)
-        if original.get("customer_id"):
-            available.setdefault(original["customer_id"], original["customer_name"])
-        if document["customer_id"]:
-            available.setdefault(document["customer_id"], current_customer_label())
-        options = [""] + list(available)
-        # Keep widget identity stable while the selected customer changes.
-        selected_customer = header[4].selectbox(
-            "客戶", options, index=widget_index(prefix + "customer_picker", document["customer_id"]),
-            format_func=lambda value: f"{value} · {available[value]}" if value else "請選擇客戶",
-            key=prefix + "customer_picker",
-        )
-        if selected_customer != document["customer_id"]:
-            try:
-                customer = get_customer(config, selected_customer) if selected_customer else {}
-            except CustomerNotFound as error:
-                st.error(str(error))
-                st.stop()
-            except CustomerError as error:
-                # A temporarily unavailable detail lookup can still use
-                # the customer snapshot loaded for this draft.
-                customer = next((row for row in customers if row["customer_id"] == selected_customer), None)
-                if customer is None:
+            st.markdown(section, unsafe_allow_html=True)
+
+        customers = []
+        if editing:
+            customer_id = document["customer_id"]
+            loaders = {}
+            if search_customers:
+                customer_key = "customers"
+                loaders[customer_key] = lambda: list_customers(config, include_inactive=True)
+            elif customer_id:
+                customer_key = ("selected-customer", customer_id)
+
+                def selected_customer_record():
+                    try:
+                        return [get_customer(config, customer_id)]
+                    except CustomerNotFound:
+                        return []
+
+                loaders[customer_key] = selected_customer_record
+            if search_customers or customer_id:
+                customers = read(customer_key, loaders[customer_key])
+            if st.session_state.pop("shipment_contacts_pending", False):
+                customer = next((row for row in customers if row["customer_id"] == customer_id), {})
+                same_recipient = document.get("recipient_id") in (None, "", customer_id)
+                for field in CONTACT_FIELDS:
+                    if (not str(document.get(field) or "").strip()
+                            and not document.get("_cleared_contacts", {}).get(field)
+                            and (field != "address" or same_recipient)):
+                        document[field] = customer.get(field) or ""
+
+        header = st.columns([1.1, 1.2, 1.35, 1.55, 2.15] if search_customers else [1.25, 1.35, 1.55, 2.8])
+        with header[0]:
+            date_field("出貨日期", "shipment_date")
+        with header[1]:
+            current_mode = "依日期生成" if document.get("number_mode") == "date" else "自行輸入"
+            if editing:
+                mode = st.selectbox("單號方式", ("依日期生成", "自行輸入"),
+                                    index=widget_index(prefix + "number_mode", current_mode), key=prefix + "number_mode")
+                document["number_mode"] = "date" if mode == "依日期生成" else "manual"
+            else:
+                _readonly_field("單號方式", current_mode)
+        with header[2], st.container(key="shipment_number_field"):
+            text("出貨單號", "shipment_number")
+            if editing and document["number_mode"] == "date":
+                st.markdown('<p class="shipment-number-help">留白自動編號；填入用指定單號。</p>', unsafe_allow_html=True)
+        if search_customers:
+            query = header[3].text_input(
+                "客戶編號／全名／簡稱", key=prefix + "customer_search_query",
+                help="搜尋結果最多顯示 50 筆，請輸入關鍵字縮小範圍。",
+            ).strip().casefold()
+            available = {}
+            for row in customers:
+                if row["lifecycle_status"] != "active":
+                    continue
+                if query and not any(query in str(row.get(key) or "").casefold()
+                                     for key in ("customer_id", "name", "short_name")):
+                    continue
+                if len(available) == 50:
+                    break
+                available[row["customer_id"]] = customer_display_name(row)
+            original = st.session_state.get("shipment_original", document)
+            if original.get("customer_id"):
+                available.setdefault(original["customer_id"], original["customer_name"])
+            if document["customer_id"]:
+                available.setdefault(document["customer_id"], current_customer_label())
+            options = [""] + list(available)
+            # Keep widget identity stable while the selected customer changes.
+            selected_customer = header[4].selectbox(
+                "客戶", options, index=widget_index(prefix + "customer_picker", document["customer_id"]),
+                format_func=lambda value: f"{value} · {available[value]}" if value else "請選擇客戶",
+                key=prefix + "customer_picker",
+            )
+            if selected_customer != document["customer_id"]:
+                try:
+                    customer = get_customer(config, selected_customer) if selected_customer else {}
+                except CustomerNotFound as error:
                     st.error(str(error))
                     st.stop()
-            name = customer.get("name", "")
-            document.pop("_cleared_contacts", None)
-            document.update(customer_id=selected_customer, customer_name=name,
-                            recipient_id=selected_customer, recipient_name=name)
-            for field in CONTACT_FIELDS:
-                document[field] = customer.get(field) or ""
-            # A rerun already sent by the browser can still contain the old
-            # address. Give the new delivery address its own widget identity.
-            state = st.session_state
-            state.pop(_edit_field_key(prefix, "address"), None)
-            revision_key = prefix + "delivery_address_revision"
-            state[revision_key] = state.get(revision_key, 0) + 1
-            # Update delivery widgets before they are rendered in this run.
-            for field in ("recipient_id", "recipient_name", *CONTACT_FIELDS):
-                state[_edit_field_key(prefix, field)] = document[field]
-    else:
-        with header[3]:
-            _readonly_field("客戶", f"{document['customer_id']} · {current_customer_label()}"
-                            if document["customer_id"] else "請選擇客戶")
-    st.markdown('<div class="shipment-section delivery">送貨資訊</div>', unsafe_allow_html=True)
-    receiver = st.columns([1.2, 1.8, 4])
-    for col, label, field in zip(receiver, ("指送對象編號", "指送對象名稱", "送貨地址"), ("recipient_id", "recipient_name", "address")):
-        with col:
-            text(label, field)
+                except CustomerError as error:
+                    # A temporarily unavailable detail lookup can still use
+                    # the customer snapshot loaded for this draft.
+                    customer = next((row for row in customers if row["customer_id"] == selected_customer), None)
+                    if customer is None:
+                        st.error(str(error))
+                        st.stop()
+                name = customer.get("name", "")
+                document.pop("_cleared_contacts", None)
+                document.update(customer_id=selected_customer, customer_name=name,
+                                recipient_id=selected_customer, recipient_name=name)
+                for field in CONTACT_FIELDS:
+                    document[field] = customer.get(field) or ""
+                # A rerun already sent by the browser can still contain the old
+                # address. Give the new delivery address its own widget identity.
+                state = st.session_state
+                state.pop(_edit_field_key(prefix, "address"), None)
+                revision_key = prefix + "delivery_address_revision"
+                state[revision_key] = state.get(revision_key, 0) + 1
+                # Update delivery widgets before they are rendered in this run.
+                for field in ("recipient_id", "recipient_name", *CONTACT_FIELDS):
+                    state[_edit_field_key(prefix, field)] = document[field]
+        else:
+            with header[3]:
+                _readonly_field("客戶", f"{document['customer_id']} · {current_customer_label()}"
+                                if document["customer_id"] else "請選擇客戶")
+        st.markdown('<div class="shipment-section delivery">送貨資訊</div>', unsafe_allow_html=True)
+        receiver = st.columns([1.2, 1.8, 4])
+        for col, label, field in zip(receiver, ("指送對象編號", "指送對象名稱", "送貨地址"), ("recipient_id", "recipient_name", "address")):
+            with col:
+                text(label, field)
     with print_controls[2]:
         render_purchase_history(config, document["customer_id"], current_customer_label())
-    if editing:
-        item_header = st.columns([3, 1.2, 1.2], vertical_alignment="center")
-        with item_header[0]:
-            st.markdown('<div class="shipment-section items shipment-item-heading">貨品明細</div>', unsafe_allow_html=True)
-    else:
-        st.markdown('<div class="shipment-section items">貨品明細</div>', unsafe_allow_html=True)
-    product_search_panel = st.container()
+    with st.container(key="shipment_panel_items"):
+        if editing:
+            item_header = st.columns([3, 1.2, 1.2], vertical_alignment="center")
+            with item_header[0]:
+                st.markdown('<div class="shipment-section items shipment-item-heading">貨品明細</div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="shipment-section items">貨品明細</div>', unsafe_allow_html=True)
+        product_search_panel = st.container()
+        note_controls = st.container()
     requested_item = None
     editor_rebased = False
     editing_items = False
@@ -1427,7 +1466,7 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
     else:
         frame["貨品編號"] = [printed_code(item) for item in document["items"]]
         frame = frame.drop(columns="顯示編號")
-        edit_item_notes = not editing and document["status"] != "void" and st.toggle(
+        edit_item_notes = not editing and document["status"] != "void" and note_controls.toggle(
             "編輯品項附註", key=f"shipment_view_{document['id']}_edit_item_notes",
         )
         if not edit_item_notes:
@@ -1436,7 +1475,7 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                 frame[column] = frame[column].map(display_price, na_action="ignore").fillna("")
             frame["金額"] = frame["金額"].map(display_amount)
             frame["免稅"] = frame["免稅"].map({True: "是", False: ""})
-            with st.container(height=185, border=False):
+            with st.container(key="shipment_static_items", height=185, border=False):
                 st.table(frame)
         else:
             note_error = st.session_state.get("shipment_item_notes_error")
@@ -1456,7 +1495,7 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
     if editing:
         _sync_edit_details(document, prefix)
         _prepare_invoice_amount(document, prefix)
-    with details:
+    with details, st.container(key="shipment_panel_details"):
         sections = ("交易明細", "發票資料", "帳款資料", "相關資料")
         if editing:
             with st.container(key="shipment_detail_tabs"):
@@ -1526,7 +1565,7 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
                     st.caption(f"建立：{document['created_at']}　更新：{document['updated_at']}")
                     st.caption("已作廢" if document.get("status") == "void" else "草稿")
     missing_prices = _missing_prices(document)
-    with summary:
+    with summary, st.container(key="shipment_panel_amounts"):
         st.markdown('<div class="shipment-section amounts">金額摘要</div>', unsafe_allow_html=True)
         if editing:
             rate = st.selectbox("稅率", (0, 5), index=widget_index(prefix + "tax_rate", 0 if document["tax_mode"] in ("免稅", "零稅率") or float(document["tax_rate"]) == 0 else 5),
