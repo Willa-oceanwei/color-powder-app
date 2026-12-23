@@ -72,50 +72,71 @@ COMPACT_STYLE = """
 /* Streamlit 1.38's Markdown wrapper has a negative bottom margin. Custom
    HTML blocks must reserve their full height before the next control. */
 :is(.stMain, section.main):has(#shipment-page) [data-testid="stMarkdownContainer"]:has(> :is(.shipment-section, .shipment-read-field, .shipment-edit-status, .shipment-totals-card, .shipment-lines, .shipment-number-help, #shipment-toolbar)) {display:flow-root;margin:0!important;}
-.st-key-shipment_panel_customer {--edge:#38779e;--accent:#68c6ff;--surface:#0c1b28;}
-.st-key-shipment_panel_items {--edge:#43ba9f;--accent:#72ebca;--surface:#134b40;}
-.st-key-shipment_panel_amounts {--edge:#92723c;--accent:#ffd084;--surface:#231d13;}
-.st-key-shipment_panel_details {--edge:#425468;--accent:#90abc6;--surface:#101923;}
+/* Keep the form quiet and use the site's navy for the primary work area. */
 [class*="st-key-shipment_panel_"] {
+    --accent:#abcde4;
     box-sizing:border-box;min-width:0;padding:6px 10px 9px;
-    background:var(--surface);border:1px solid var(--edge);border-left:4px solid var(--accent);
-    border-radius:7px;
+    background:#101b26;border:1px solid #304458;border-radius:7px;
 }
-[class*="st-key-shipment_panel_"]:focus-within {border-color:var(--accent);}
+[class*="st-key-shipment_panel_"]:focus-within {border-color:#577e9c;}
 [class*="st-key-shipment_panel_"] .shipment-section {
     color:var(--accent);font-size:14px;line-height:1.5;font-weight:700;letter-spacing:.04em;margin:0;
 }
 .stApp:has(#shipment-page) .st-key-shipment_number_field [data-testid="stWidgetLabel"] p {
-    color:#92d9ff!important;font-weight:700!important;
+    color:#a9cdf0!important;font-weight:700!important;
 }
-.st-key-shipment_number_field [data-baseweb="input"] {
-    outline:1px solid #63bbed;outline-offset:0;
-}
+.st-key-shipment_number_field [data-baseweb="input"] {outline:1px solid #709cc1;}
 .st-key-shipment_number_field input {font-weight:700;letter-spacing:.04em;}
 .st-key-shipment_panel_customer .shipment-section.delivery {
-    border-top:1px solid #2e516a;padding-top:6px;margin-top:2px;
+    border-top:1px solid #2c4051;padding-top:6px;margin-top:2px;
 }
-.st-key-shipment_panel_items {
-    padding:6px 9px;border-width:2px 2px 0 5px;border-radius:7px 7px 0 0;
+[class*="st-key-shipment_panel_"] .shipment-read-field > span:first-child {color:#afc2d4;}
+[class*="st-key-shipment_panel_"] .shipment-read-value {
+    background:#0c1620;border-color:#2b4053;color:#edf4fc;
+}
+.st-key-shipment_number_field .shipment-read-value {color:#b6dcff;border-color:#476682;}
+.st-key-shipment_panel_customer {border-left:5px solid #587990;}
+.st-key-shipment_panel_amounts {border-left:5px solid #927b55;}
+.st-key-shipment_panel_items, .st-key-shipment_panel_items:focus-within {
+    background:linear-gradient(105deg,#174769,#0c304b 65%);
+    padding:8px 10px;border:1px solid #517796;border-left:4px solid #f4c477;
+    border-bottom:0;border-radius:7px 7px 0 0;
 }
 /* Join the grid to its header without nesting the editor in a new widget tree. */
 :is(.st-key-shipment_panel_items, :has(.st-key-shipment_panel_items)) + :is(
     [data-testid="stElementContainer"]:has([data-testid="stDataFrame"]),
     .st-key-shipment_static_items, :has(.st-key-shipment_static_items)
 ) {
-    margin-top:-6px;padding:0 9px 9px;background:#0d2925;
-    border:solid #43ba9f;border-width:0 2px 2px 5px;border-left-color:#72ebca;border-radius:0 0 7px 7px;
+    margin-top:-6px;padding:0 9px 9px;background:#0e1e2c;
+    border:solid #517796;border-width:0 1px 1px 4px;border-left-color:#f4c477;border-radius:0 0 7px 7px;
 }
 .st-key-shipment_panel_items .shipment-section.items {
-    color:#ecfff9;font-size:16px;line-height:26px;
+    color:#ffda94;font-size:17px;line-height:26px;
+}
+.st-key-shipment_static_items [data-testid="stTable"] :is(th,td) {
+    border-color:#293f51!important;color:#e3edf5!important;font-variant-numeric:tabular-nums;
+}
+.st-key-shipment_static_items [data-testid="stTable"] thead th {
+    background:#1b3347!important;color:#bdd6e9!important;
+}
+.st-key-shipment_static_items tbody tr:nth-child(even) {background:#14293b;}
+.st-key-shipment_static_items tbody tr:hover {background:#1c3850;}
+/* Read-only table includes the row index before the product code. */
+.st-key-shipment_static_items [data-testid="stTable"] tr > :is(:nth-child(4),:nth-child(6),:nth-child(7)) {
+    text-align:right!important;
+}
+.st-key-shipment_static_items [data-testid="stTable"] tbody tr > :nth-child(7) {
+    font-weight:600;
 }
 @media(max-width:768px) {
-    [class*="st-key-shipment_panel_"] {padding:6px;border-left-width:3px;}
+    [class*="st-key-shipment_panel_"] {padding:6px;}
 }
 :is(.stMain, section.main):has(#shipment-page) .shipment-edit-status {display:inline-block;border:1px solid #8e6832;border-radius:5px;padding:3px 9px;background:#352918;color:#ffda9a;font-size:12px;font-weight:600;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-totals-card {background:#142b29;border:1px solid #387d6d;border-radius:8px;padding:8px 12px;margin-top:8px;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-totals-card .shipment-total {color:#d7eee8!important;}
-:is(.stMain, section.main):has(#shipment-page) .shipment-totals-card .shipment-total:last-child {color:#8ff0cb!important;border-color:#387d6d;font-size:20px;}
+:is(.stMain, section.main):has(#shipment-page) .shipment-totals-card {background:#0d1721;border:1px solid #31475a;border-radius:8px;padding:8px 12px;margin-top:8px;}
+:is(.stMain, section.main):has(#shipment-page) .shipment-totals-card .shipment-total {color:#cedeea!important;}
+:is(.stMain, section.main):has(#shipment-page) .shipment-totals-card .shipment-total:last-child {border-color:#705c3e;font-size:20px;}
+.st-key-shipment_panel_amounts .shipment-total:first-child > span:last-child {font-weight:700;}
+.stApp:has(#shipment-page) .st-key-shipment_panel_amounts .shipment-total:last-child > span {color:#e3edf5!important;}
 :is(.stMain, section.main):has(#shipment-page) button[kind="primary"] {background:#166b55!important;border-color:#49b99c!important;color:#fff!important;}
 :is(.stMain, section.main):has(#shipment-page) .shipment-lines {font-size:12px;white-space:nowrap;overflow-x:auto;max-width:100%;}
 :is(.stMain, section.main):has(#shipment-page) .shipment-number-help {font-size:10px;line-height:1.3;margin:0;overflow-wrap:anywhere;}
@@ -1313,9 +1334,9 @@ def _render_shipment_workspace(config, *, start_new_on_entry=False):
             with item_header[0]:
                 st.markdown('<div class="shipment-section items shipment-item-heading">貨品明細</div>', unsafe_allow_html=True)
         else:
-            st.markdown('<div class="shipment-section items">貨品明細</div>', unsafe_allow_html=True)
+            title, note_controls = st.columns([5, 1], vertical_alignment="center")
+            title.markdown('<div class="shipment-section items">貨品明細</div>', unsafe_allow_html=True)
         product_search_panel = st.container()
-        note_controls = st.container()
     requested_item = None
     editor_rebased = False
     editing_items = False
